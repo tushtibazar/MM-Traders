@@ -3,12 +3,12 @@ import { Store, User, MapPin, Search, Hash, X } from 'lucide-react';
 import { Customer } from '../../types';
 import {
   DueNumberIndexEntry,
+  formatCompactDueNumber,
   formatCustomerFullDisplayName,
   formatShortDueNumber,
-  searchDueNumberIndex,
-  toEnglishDigits,
+  searchCustomersAndDues,
 } from '../../utils/dueUtils';
-import { toBengaliDigits } from '../../utils/dateUtils';
+import { formatDate, toBengaliDigits } from '../../utils/dateUtils';
 
 interface CustomerAutocompleteProps {
   value: string;
@@ -17,6 +17,8 @@ interface CustomerAutocompleteProps {
   customers: Customer[];
   dueIndex?: DueNumberIndexEntry[];
   onSelectDueNumberMatch?: (entry: DueNumberIndexEntry) => void;
+  excludePaidDues?: boolean;
+  allowNewCustomerHint?: boolean;
   foundFromDueNo?: string;
   onClearFoundFromDueNo?: () => void;
   placeholder?: string;
@@ -39,6 +41,8 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
   customers,
   dueIndex,
   onSelectDueNumberMatch,
+  excludePaidDues = false,
+  allowNewCustomerHint = true,
   foundFromDueNo,
   onClearFoundFromDueNo,
   placeholder = 'দোকানের নাম / ব্যক্তির নাম / বাকি নং...',
@@ -56,34 +60,17 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
   const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   const query = value.trim().toLowerCase();
-  const queryEng = useMemo(() => toEnglishDigits(query), [query]);
 
-  // Smart search across Shop Name, Person Name, Address/Market, Phone
-  const customerMatches = useMemo(() => {
-    if (!query) return [];
-    return customers
-      .filter((c) => {
-        const shop = (c.shopName || '').toLowerCase();
-        const person = (c.name || '').toLowerCase();
-        const addr = (c.address || '').toLowerCase();
-        const phone = (c.phone || '').toLowerCase();
-        const phoneEng = toEnglishDigits(phone);
-        return (
-          shop.includes(query) ||
-          person.includes(query) ||
-          addr.includes(query) ||
-          phone.includes(query) ||
-          (queryEng && phoneEng.includes(queryEng))
-        );
-      })
-      .slice(0, 10);
-  }, [customers, query, queryEng]);
-
-  // Due-number search using prebuilt index (exact first, then prefix in natural numeric order, max 8)
-  const dueMatches = useMemo(() => {
-    if (!dueIndex || !query) return [];
-    return searchDueNumberIndex(dueIndex, value, 8);
-  }, [dueIndex, query, value]);
+  const { customerMatches, dueMatches, paidDueMatches } = useMemo(() => {
+    if (!query) {
+      return { customerMatches: [], dueMatches: [], paidDueMatches: [] };
+    }
+    return searchCustomersAndDues(value, customers, dueIndex || [], {
+      excludePaidDues,
+      customerLimit: 10,
+      dueLimit: 8,
+    });
+  }, [value, query, customers, dueIndex, excludePaidDues]);
 
   const navigableItems: NavigableSuggestion[] = useMemo(() => {
     const list: NavigableSuggestion[] = [];
@@ -144,6 +131,9 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
     }
   };
 
+  const showPaidNotice = excludePaidDues && dueMatches.length === 0 && paidDueMatches.length > 0;
+  const hasDropdownContent = navigableItems.length > 0 || showPaidNotice;
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (disabled) return;
 
@@ -172,7 +162,7 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
         setIsOpen(false);
         return;
       }
-    } else if (e.key === 'ArrowDown' && navigableItems.length > 0) {
+    } else if (e.key === 'ArrowDown' && hasDropdownContent) {
       e.preventDefault();
       setIsOpen(true);
       return;
@@ -202,7 +192,7 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
             setIsOpen(true);
           }}
           onFocus={() => {
-            if (query.length > 0 && navigableItems.length > 0) {
+            if (query.length > 0 && hasDropdownContent) {
               setIsOpen(true);
             }
           }}
@@ -238,7 +228,7 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
       )}
 
       {/* Autocomplete Dropdown */}
-      {isOpen && navigableItems.length > 0 && !disabled && (
+      {isOpen && hasDropdownContent && !disabled && (
         <div className="absolute left-0 right-0 top-full mt-1 z-50 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl py-1 text-xs">
           {/* Group 1: Customers */}
           {customerMatches.length > 0 && (
@@ -341,13 +331,18 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono font-bold text-[10px]">
-                          #{entry.shortDueNo}
+                          #{excludePaidDues ? formatCompactDueNumber(entry.rawDueNo) : entry.shortDueNo}
                         </span>
                         <span className="font-bold text-xs text-slate-900 truncate">
                           {fullName}
                         </span>
                       </div>
-                      <div className="shrink-0 text-right">
+                      <div className="shrink-0 text-right flex items-center gap-1.5">
+                        {entry.date && (
+                          <span className="text-[10px] font-mono text-slate-500">
+                            {formatDate(entry.date)}
+                          </span>
+                        )}
                         {entry.isPaid ? (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10.5px]">
                             পরিশোধিত
@@ -364,17 +359,36 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
               })}
             </div>
           )}
+
+          {/* Non-selectable paid-due notice when owner types a paid due number */}
+          {showPaidNotice && (
+            <div
+              onMouseDown={(e) => e.preventDefault()}
+              className="px-3 py-2 bg-slate-50 text-slate-500 text-xs flex items-center justify-between gap-2 cursor-default select-none border-t border-slate-100"
+            >
+              <span className="font-medium">
+                বাকি নং {formatCompactDueNumber(paidDueMatches[0].rawDueNo)} পরিশোধিত হয়ে গেছে
+              </span>
+              <span className="text-[11px] text-slate-400 truncate max-w-[45%]">
+                {formatCustomerFullDisplayName(paidDueMatches[0].customer)}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
       {/* No match found indicator */}
-      {isOpen && query.length >= 2 && navigableItems.length === 0 && !disabled && (
+      {isOpen && query.length >= 2 && !hasDropdownContent && !disabled && (
         <div className="absolute left-0 right-0 top-full mt-1 z-50 rounded-xl border border-slate-200 bg-white shadow-xl p-3 text-xs text-slate-600">
           <div className="flex items-center gap-2 text-slate-500">
             <Search className="h-4 w-4 text-slate-400 shrink-0" />
-            <span>
-              কোন কাস্টমার বা বাকি নং মিলেনি। সেভ করলে এটি <strong>নতুন কাস্টমার</strong> হিসেবে স্বয়ংক্রিয়ভাবে যুক্ত হবে।
-            </span>
+            {allowNewCustomerHint ? (
+              <span>
+                কোন কাস্টমার বা বাকি নং মিলেনি। সেভ করলে এটি <strong>নতুন কাস্টমার</strong> হিসেবে স্বয়ংক্রিয়ভাবে যুক্ত হবে।
+              </span>
+            ) : (
+              <span>কোনো বকেয়া কাস্টমার বা বাকি নং মিলেনি।</span>
+            )}
           </div>
         </div>
       )}

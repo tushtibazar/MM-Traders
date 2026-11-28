@@ -16,7 +16,7 @@ import html2canvas from 'html2canvas';
 import { useApp } from '../../context/AppContext';
 import { BusinessSettings, DailyAccountSheet, DailyAccountItem } from '../../types';
 import { formatDate, toBengaliDigits } from '../../utils/dateUtils';
-import { formatDueNumber } from '../../utils/dueUtils';
+import { formatDueNumber, formatCompactDueNumber } from '../../utils/dueUtils';
 import { DENOMINATION_LIST } from './CashDenominationTable';
 import {
   downloadCanvasAsPNG,
@@ -130,6 +130,8 @@ export const DailySalesPrintPreviewModal: React.FC<DailySalesPrintPreviewModalPr
       if (matchedPayments.length > 0) {
         entries = matchedPayments.map((p) => ({
           id: p.id,
+          dueId: p.dueId,
+          dueNo: p.dueNo,
           customerId: p.customerId,
           customerName: p.customerName,
           shopName: p.shopName,
@@ -1195,7 +1197,12 @@ export const DailySalesPrintPreviewModal: React.FC<DailySalesPrintPreviewModalPr
                                       {toBengaliDigits(cIdx + 1)}
                                     </td>
                                     <td className="py-[1.5px] px-1.5 text-slate-800 border-r border-emerald-100 font-medium">
-                                      {formatCustomerShopName(col)}
+                                      <span>{formatCustomerShopName(col)}</span>
+                                      {col.dueNo && (
+                                        <span className="ml-1 font-mono text-[7.5px] font-bold text-emerald-900 bg-emerald-50 border border-emerald-200 px-1 rounded">
+                                          বাকি নং {formatCompactDueNumber(col.dueNo)}
+                                        </span>
+                                      )}
                                     </td>
                                     <td className="py-[1.5px] px-1.5 text-right font-mono font-bold text-emerald-950">
                                       {formatMoney(col.amount)}

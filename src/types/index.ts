@@ -97,6 +97,8 @@ export interface Sale {
 export interface Payment {
   id: string; // "PAY-20260917-001"
   receiptNo: string;
+  dueId?: string;
+  dueNo?: string;
   date: string; // "YYYY-MM-DD"
   customerId: string;
   customerName: string;

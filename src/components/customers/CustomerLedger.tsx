@@ -29,6 +29,7 @@ import { generateCustomerLedgerPDF } from '../../services/pdfGenerator';
 import { formatDate } from '../../utils/dateUtils';
 import {
   formatDueNumber,
+  formatCompactDueNumber,
   sanitizeDueNumberInput,
   findDueNumberDuplicate,
   getNextFreeAutomaticDueNumber,
@@ -563,20 +564,29 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
                             </span>
                           )}
                         </div>
-                      ) : entry.referenceId ? (
+                      ) : entry.referenceId || entry.dueNo ? (
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => entry.debit > 0 && handleStartInlineEdit(entry)}
-                            className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[11px] transition cursor-pointer ${
-                              entry.debit > 0
-                                ? 'bg-slate-100 hover:bg-amber-100 hover:border-amber-300 border border-slate-200 text-slate-800'
-                                : 'bg-slate-100 border border-slate-200 text-slate-800 cursor-default'
-                            }`}
-                            title={entry.debit > 0 ? 'ক্লিক করে বাকি নং এডিট করুন (কোনো পিন প্রয়োজন নেই)' : 'ভাউচার নং'}
-                          >
-                            {formatDueNumber(entry.referenceId)}
-                          </button>
+                          {isPayment && (entry.dueNo || (entry.referenceId && !entry.referenceId.startsWith('REC-'))) ? (
+                            <span
+                              className="inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[11px] bg-emerald-50 border border-emerald-200 text-emerald-900"
+                              title="সংযুক্ত বাকি নং"
+                            >
+                              বাকি নং {formatCompactDueNumber(entry.dueNo || entry.referenceId)}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => entry.debit > 0 && handleStartInlineEdit(entry)}
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[11px] transition cursor-pointer ${
+                                entry.debit > 0
+                                  ? 'bg-slate-100 hover:bg-amber-100 hover:border-amber-300 border border-slate-200 text-slate-800'
+                                  : 'bg-slate-100 border border-slate-200 text-slate-800 cursor-default'
+                              }`}
+                              title={entry.debit > 0 ? 'ক্লিক করে বাকি নং এডিট করুন (কোনো পিন প্রয়োজন নেই)' : 'ভাউচার নং'}
+                            >
+                              {formatDueNumber(entry.referenceId)}
+                            </button>
+                          )}
                           {entry.debit > 0 && entry.date && (
                             <span
                               className="text-[10px] font-mono text-slate-500 bg-slate-50 px-1 py-0.5 rounded border border-slate-200"

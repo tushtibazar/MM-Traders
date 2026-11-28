@@ -91,6 +91,17 @@ export function formatShortDueNumber(dueNo?: string | null): string {
 }
 
 /**
+ * Compact display for due number chips and collection references:
+ * Strips "DUE-" prefix and leading zeros for numeric IDs, formatted in Bengali digits
+ * (e.g. "DUE-000491" / "000491" -> "৪৯১", "A-45" -> "A-৪৫").
+ */
+export function formatCompactDueNumber(dueNo?: string | null): string {
+  if (!dueNo || !dueNo.trim()) return '';
+  const norm = normalizeDueNumber(dueNo);
+  return toBengaliDigits(norm || dueNo.trim());
+}
+
+/**
  * Checks if a given due number matches the search input query.
  * Flexible: matches English digits, Bengali digits, with or without "DUE-", with or without leading zeros.
  * Example: Search "123", "১২৩", "000123", "০০০১২৩", "DUE-123", "DUE-000123" all match.
@@ -1088,14 +1099,20 @@ export function getRouteOutstandingDues(
       const credAmt = Number(cred.credit) || 0;
       if (credAmt <= 0) continue;
 
-      const normRef = normalizeDueNumber(cred.referenceId);
-      const targetDebit = normRef
-        ? debitTrackers.find(
-            (t) =>
-              (t.dueNo && normalizeDueNumber(t.dueNo) === normRef) ||
-              (t.rawRef && normalizeDueNumber(t.rawRef) === normRef)
-          )
-        : null;
+      const normRef = normalizeDueNumber(cred.referenceId || cred.dueNo);
+      const targetDebit =
+        (cred.dueId
+          ? debitTrackers.find(
+              (t) => t.entry.id === cred.dueId || t.entry.dueId === cred.dueId
+            )
+          : null) ||
+        (normRef
+          ? debitTrackers.find(
+              (t) =>
+                (t.dueNo && normalizeDueNumber(t.dueNo) === normRef) ||
+                (t.rawRef && normalizeDueNumber(t.rawRef) === normRef)
+            )
+          : null);
 
       if (targetDebit && targetDebit.remaining > 0) {
         const deduction = Math.min(targetDebit.remaining, credAmt);
@@ -1590,7 +1607,7 @@ export function calculateCustomerDueAllocation(
   });
 
   // 2. Gather collections and credits
-  const creditsList: Array<{ referenceId?: string; amount: number }> = [];
+  const creditsList: Array<{ dueId?: string; referenceId?: string; amount: number }> = [];
 
   if (Array.isArray(db.customerLedgers)) {
     for (const l of db.customerLedgers) {
@@ -1607,7 +1624,8 @@ export function calculateCustomerDueAllocation(
       const creditAmt = Number(l.credit) || 0;
       if (creditAmt > 0) {
         creditsList.push({
-          referenceId: l.referenceId || l.dueNo,
+          dueId: l.dueId,
+          referenceId: l.dueNo || l.referenceId,
           amount: creditAmt,
         });
       }
@@ -1619,9 +1637,13 @@ export function calculateCustomerDueAllocation(
   for (const cred of creditsList) {
     if (cred.amount <= 0) continue;
     const normRef = normalizeDueNumber(cred.referenceId);
-    const targetDue = normRef
-      ? candidateDues.find((d) => normalizeDueNumber(d.rawDueNo) === normRef)
-      : null;
+    const targetDue =
+      (cred.dueId
+        ? candidateDues.find((d) => d.id === cred.dueId || d.ledgerId === cred.dueId)
+        : null) ||
+      (normRef
+        ? candidateDues.find((d) => normalizeDueNumber(d.rawDueNo) === normRef)
+        : null);
 
     if (targetDue && targetDue.remaining > 0) {
       const deduction = Math.min(targetDue.remaining, cred.amount);
@@ -1693,6 +1715,8 @@ export function calculateCustomerDueAllocation(
 
 export interface DueNumberIndexEntry {
   id: string;
+  dueId?: string;
+  ledgerId?: string;
   normalizedDueNo: string;
   rawDueNo: string;
   shortDueNo: string;
@@ -1847,7 +1871,9 @@ export function buildDueNumberSearchIndex(db: AppDatabase): DueNumberIndexEntry[
         : 0;
 
       entries.push({
-        id: l.id,
+        id: l.dueId || l.id,
+        dueId: l.dueId || l.id,
+        ledgerId: l.id,
         normalizedDueNo: norm,
         rawDueNo: refNo,
         shortDueNo: formatShortDueNumber(refNo),
@@ -1905,7 +1931,9 @@ export function buildDueNumberSearchIndex(db: AppDatabase): DueNumberIndexEntry[
             : amt;
 
         entries.push({
-          id: e.id || `sheet-${s.id}-${norm}`,
+          id: e.dueId || e.id || `sheet-${s.id}-${norm}`,
+          dueId: e.dueId || e.id,
+          ledgerId: e.ledgerId,
           normalizedDueNo: norm,
           rawDueNo: e.dueNo,
           shortDueNo: formatShortDueNumber(e.dueNo),
@@ -1954,6 +1982,116 @@ export function searchDueNumberIndex(
   }
 
   return [...exact, ...prefix].slice(0, limit);
+}
+
+export interface UnifiedSearchResult {
+  customerMatches: Customer[];
+  dueMatches: DueNumberIndexEntry[];
+  paidDueMatches: DueNumberIndexEntry[];
+}
+
+/**
+ * Shared search function used across all customer & due-number collection searches
+ * (Daily হিসাব "বাকি জমা" & "আজকের বাকি", বাকি-page Smart Search & "+ বাকি জমা" modal).
+ * - Matches customers by name, shopName, address/area, and phone (with Bengali->English digit normalization).
+ * - Matches due numbers from prebuilt index (exact first, then prefix in natural numeric order, max `dueLimit`).
+ * - When `excludePaidDues` is true: paid/settled dues are never included in selectable `dueMatches` and are
+ *   surfaced separately in `paidDueMatches` so callers can display a non-selectable paid notice.
+ */
+export function searchCustomersAndDues(
+  query: string,
+  customers: Customer[],
+  dueIndex: DueNumberIndexEntry[],
+  options?: {
+    excludePaidDues?: boolean;
+    excludeInactiveCustomers?: boolean;
+    customerLimit?: number;
+    dueLimit?: number;
+  }
+): UnifiedSearchResult {
+  const raw = (query || '').trim();
+  const qLower = raw.toLowerCase();
+  if (!qLower) {
+    return { customerMatches: [], dueMatches: [], paidDueMatches: [] };
+  }
+
+  const customerLimit = options?.customerLimit ?? 10;
+  const dueLimit = options?.dueLimit ?? 8;
+  const excludePaidDues = Boolean(options?.excludePaidDues);
+  const excludeInactive = Boolean(options?.excludeInactiveCustomers);
+  const qEng = toEnglishDigits(qLower);
+
+  const customerMatches: Customer[] = [];
+  for (const c of customers || []) {
+    if (excludeInactive && c.status === 'inactive') continue;
+    const shop = (c.shopName || '').toLowerCase();
+    const person = (c.name || '').toLowerCase();
+    const addr = (c.address || '').toLowerCase();
+    const phone = (c.phone || '').toLowerCase();
+    const phoneEng = toEnglishDigits(phone);
+
+    if (
+      shop.includes(qLower) ||
+      person.includes(qLower) ||
+      addr.includes(qLower) ||
+      phone.includes(qLower) ||
+      (qEng && phoneEng.includes(qEng))
+    ) {
+      customerMatches.push(c);
+      if (customerMatches.length >= customerLimit) break;
+    }
+  }
+
+  // Due number matching (skip for mobile-like 01.../8801... 6+ digit queries)
+  let dueMatches: DueNumberIndexEntry[] = [];
+  let paidDueMatches: DueNumberIndexEntry[] = [];
+
+  if (dueIndex && dueIndex.length > 0 && !isPhoneLikeQuery(raw)) {
+    const normQuery = normalizeDueNumber(raw);
+    if (normQuery) {
+      const exactUnpaid: DueNumberIndexEntry[] = [];
+      const prefixUnpaid: DueNumberIndexEntry[] = [];
+      const exactPaid: DueNumberIndexEntry[] = [];
+      const prefixPaid: DueNumberIndexEntry[] = [];
+
+      for (const entry of dueIndex) {
+        const isExact = entry.normalizedDueNo === normQuery;
+        const isPrefix = !isExact && entry.normalizedDueNo.startsWith(normQuery);
+        if (!isExact && !isPrefix) continue;
+
+        if (excludePaidDues && (entry.isPaid || entry.remainingAmount <= 0)) {
+          if (isExact) exactPaid.push(entry);
+          else prefixPaid.push(entry);
+        } else {
+          if (isExact) exactUnpaid.push(entry);
+          else prefixUnpaid.push(entry);
+        }
+      }
+
+      dueMatches = [...exactUnpaid, ...prefixUnpaid].slice(0, dueLimit);
+      if (excludePaidDues) {
+        paidDueMatches = [...exactPaid, ...prefixPaid].slice(0, dueLimit);
+      }
+    }
+  }
+
+  return { customerMatches, dueMatches, paidDueMatches };
+}
+
+/**
+ * Returns a customer's outstanding dues sorted in ascending natural numeric order
+ * along with the ID of the oldest outstanding due (default collection target).
+ */
+export function getCustomerOutstandingDuesSorted(
+  customer: Customer,
+  db: AppDatabase
+): { sortedDues: AllocatedDueItem[]; oldestDueId?: string } {
+  const alloc = calculateCustomerDueAllocation(customer, db);
+  const oldestDueId = alloc.outstandingDues[0]?.id;
+  const sortedDues = [...alloc.outstandingDues].sort((a, b) =>
+    naturalCompareDueNumbers(a.rawDueNo || a.dueNo, b.rawDueNo || b.dueNo)
+  );
+  return { sortedDues, oldestDueId };
 }
 
 

@@ -47,9 +47,11 @@ import {
   compareCustomersByLastDueNumber,
   getMostRecentSavedDue,
   formatShortDueNumber,
+  formatCompactDueNumber,
   formatCustomerFullDisplayName,
   buildDueNumberSearchIndex,
   searchDueNumberIndex,
+  searchCustomersAndDues,
   DueNumberIndexEntry,
 } from '../../utils/dueUtils';
 import { formatMessageDateTime } from '../../utils/shareUtils';
@@ -1140,6 +1142,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
   // Smart search modal state
   const [isDueConfirmModalOpen, setIsDueConfirmModalOpen] = useState<boolean>(false);
   const [modalCustomer, setModalCustomer] = useState<Customer | null>(null);
+  const [modalDueId, setModalDueId] = useState<string | undefined>(undefined);
   const [modalDueNo, setModalDueNo] = useState<string | undefined>(undefined);
   const [modalDefaultAmount, setModalDefaultAmount] = useState<number | undefined>(undefined);
 
@@ -1167,18 +1170,31 @@ export const DueModule: React.FC<DueModuleProps> = ({
   }, [db.customers, selectedCustomerId]);
 
   const eligibleCollectCustomers = useMemo(() => {
-    const q = collectSearchQuery.toLowerCase().trim();
-    if (!q) return db.customers.filter((c) => c.currentDue > 0).slice(0, 8);
-    return db.customers.filter(
-      (c) =>
-        c.shopName.toLowerCase().includes(q) ||
-        c.name.toLowerCase().includes(q) ||
-        c.phone.includes(q) ||
-        (db.customerLedgers || []).some(
-          (l) => l.customerId === c.id && l.referenceId?.toLowerCase().includes(q)
-        )
-    ).slice(0, 10);
-  }, [db.customers, db.customerLedgers, collectSearchQuery]);
+    if (!collectSearchQuery.trim()) {
+      return db.customers.filter((c) => c.currentDue > 0).slice(0, 8);
+    }
+    const { customerMatches, dueMatches } = searchCustomersAndDues(
+      collectSearchQuery,
+      db.customers,
+      dueNumberSearchIndex,
+      { excludePaidDues: true, customerLimit: 10, dueLimit: 8 }
+    );
+    const seen = new Set<string>();
+    const combined: Customer[] = [];
+    for (const c of customerMatches) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        combined.push(c);
+      }
+    }
+    for (const d of dueMatches) {
+      if (!seen.has(d.customer.id)) {
+        seen.add(d.customer.id);
+        combined.push(d.customer);
+      }
+    }
+    return combined.slice(0, 10);
+  }, [db.customers, dueNumberSearchIndex, collectSearchQuery]);
 
   // Handler for smart search selection: automatically open confirmation popup
   const handleSelectSmartSearchItem = (item: DueSearchResultItem) => {
@@ -1187,6 +1203,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
     setCollectAmount(item.totalDue.toString());
 
     setModalCustomer(item.customer);
+    setModalDueId(item.dueId);
     setModalDueNo(item.dueNo);
     setModalDefaultAmount(item.totalDue);
     setIsDueConfirmModalOpen(true);
@@ -1194,6 +1211,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
 
   const handleExecuteConfirmedDueCollection = (collectionData: {
     customerId: string;
+    dueId?: string;
     dueNo?: string;
     amount: number;
     date: string;
@@ -1207,6 +1225,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
         customerId: collectionData.customerId,
         amount: collectionData.amount,
         date: collectionData.date,
+        dueId: collectionData.dueId || undefined,
         dueNo: collectionData.dueNo || undefined,
         note: collectionData.note || `সরাসরি বাকি আদায় (${cust.shopName || cust.name})`,
         source: 'বাকি পেজ',
@@ -1426,6 +1445,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
               type="button"
               onClick={() => {
                 setModalCustomer(null);
+                setModalDueId(undefined);
                 setModalDueNo(undefined);
                 setModalDefaultAmount(undefined);
                 setIsDueConfirmModalOpen(true);
@@ -2301,6 +2321,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
                                     <button
                                       onClick={() => {
                                         setModalCustomer(cust);
+                                        setModalDueId(item.id);
                                         setModalDueNo(item.rawDueNo);
                                         setModalDefaultAmount(item.amount > 0 ? item.amount : undefined);
                                         setIsDueConfirmModalOpen(true);
@@ -2420,9 +2441,16 @@ export const DueModule: React.FC<DueModuleProps> = ({
                           {formatDate(col.date)}
                         </td>
                         <td className="py-2.5 px-3">
-                          <span className="font-bold text-slate-900 block">{col.shopName || col.customerName}</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-slate-900">{col.shopName || col.customerName}</span>
+                            {col.dueNo && (
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-mono font-bold text-[10px]">
+                                বাকি নং {formatCompactDueNumber(col.dueNo)}
+                              </span>
+                            )}
+                          </div>
                           {col.shopName && col.shopName !== col.customerName && (
-                            <span className="text-[11px] text-slate-500 font-normal">({col.customerName})</span>
+                            <span className="text-[11px] text-slate-500 font-normal block">({col.customerName})</span>
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
@@ -2502,6 +2530,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
 
               <div className="mt-3">
                 <DueSmartSearch
+                  dueIndex={dueNumberSearchIndex}
                   placeholder="দোকান / কাস্টমার নাম, ফোন নম্বর বা বাকি নং লিখুন..."
                   onSelectRecord={handleSelectSmartSearchItem}
                 />
@@ -2856,7 +2885,12 @@ export const DueModule: React.FC<DueModuleProps> = ({
 
                       {/* Receipt No */}
                       <td className="py-3 px-3 font-mono font-bold text-blue-700">
-                        {p.receiptNo}
+                        <div>{p.receiptNo}</div>
+                        {p.dueNo && (
+                          <span className="inline-flex items-center mt-0.5 px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 text-[10px]">
+                            বাকি নং {formatCompactDueNumber(p.dueNo)}
+                          </span>
+                        )}
                       </td>
 
                       {/* Customer / Shop */}
@@ -3242,7 +3276,9 @@ export const DueModule: React.FC<DueModuleProps> = ({
       <DueCollectionConfirmModal
         isOpen={isDueConfirmModalOpen}
         customer={modalCustomer}
+        dueId={modalDueId}
         dueNo={modalDueNo}
+        dueIndex={dueNumberSearchIndex}
         defaultAmount={modalDefaultAmount}
         defaultDate={collectDate || todayDateStr}
         currency={currency}
@@ -3253,6 +3289,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
         onClose={() => {
           setIsDueConfirmModalOpen(false);
           setModalCustomer(null);
+          setModalDueId(undefined);
           setModalDueNo(undefined);
           setModalDefaultAmount(undefined);
         }}

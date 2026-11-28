@@ -11,6 +11,7 @@ import {
   SalesRepresentative,
 } from '../types';
 import { formatDate } from '../utils/dateUtils';
+import { formatCompactDueNumber } from '../utils/dueUtils';
 
 interface PDFHeaderOptions {
   doc: jsPDF;
@@ -1094,7 +1095,7 @@ export async function generateDailySalesPDF(
                 ${validDueCollections.map((e, i) => `
                   <tr style="border-bottom: 1px solid #d1fae5;">
                     <td style="padding: 4px 8px; width: 24px; color: #065f46;">${i + 1}.</td>
-                    <td style="padding: 4px 8px; font-weight: 600; color: #1e293b;">${escapeHtml(e.description || 'কালেকশন')}</td>
+                    <td style="padding: 4px 8px; font-weight: 600; color: #1e293b;">${escapeHtml(e.description || 'কালেকশন')}${e.dueNo ? ` <span style="font-family: monospace; font-size: 9px; background: #d1fae5; color: #065f46; padding: 1px 4px; border-radius: 3px;">বাকি নং ${escapeHtml(formatCompactDueNumber(e.dueNo))}</span>` : ''}</td>
                     <td style="padding: 4px 8px; text-align: right; font-weight: bold; font-family: monospace; color: #047857;">${currency} ${(Number(e.amount) || 0).toLocaleString()}</td>
                   </tr>
                 `).join('')}

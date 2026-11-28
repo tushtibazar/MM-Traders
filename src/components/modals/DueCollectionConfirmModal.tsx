@@ -16,12 +16,20 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { Customer, CustomerLedgerEntry } from '../../types';
-import { formatDate } from '../../utils/dateUtils';
-import { formatDueNumber, matchesDueNumber } from '../../utils/dueUtils';
+import { formatDate, toBengaliDigits } from '../../utils/dateUtils';
+import {
+  buildDueNumberSearchIndex,
+  DueNumberIndexEntry,
+  formatCompactDueNumber,
+  formatCustomerFullDisplayName,
+  formatDueNumber,
+  searchCustomersAndDues,
+} from '../../utils/dueUtils';
 
 interface DueCollectionConfirmModalProps {
   isOpen: boolean;
   customer: Customer | null;
+  dueId?: string;
   dueNo?: string;
   defaultAmount?: number;
   defaultDate: string;
@@ -29,10 +37,12 @@ interface DueCollectionConfirmModalProps {
   correctPin: string;
   allCustomers?: Customer[];
   allLedgers?: CustomerLedgerEntry[];
+  dueIndex?: DueNumberIndexEntry[];
   onConfirm: (data: {
     customerId: string;
     amount: number;
     date: string;
+    dueId?: string;
     dueNo?: string;
     note?: string;
   }) => void;
@@ -42,6 +52,7 @@ interface DueCollectionConfirmModalProps {
 export const DueCollectionConfirmModal: React.FC<DueCollectionConfirmModalProps> = ({
   isOpen,
   customer,
+  dueId,
   dueNo,
   defaultAmount,
   defaultDate,
@@ -49,10 +60,13 @@ export const DueCollectionConfirmModal: React.FC<DueCollectionConfirmModalProps>
   correctPin,
   allCustomers = [],
   allLedgers = [],
+  dueIndex: externalDueIndex,
   onConfirm,
   onClose,
 }) => {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(customer);
+  const [selectedDueId, setSelectedDueId] = useState<string | undefined>(dueId);
+  const [selectedDueNo, setSelectedDueNo] = useState<string | undefined>(dueNo);
   const [customerSearchQuery, setCustomerSearchQuery] = useState<string>('');
   const [collectionAmount, setCollectionAmount] = useState<string>('');
   const [collectionDate, setCollectionDate] = useState<string>(defaultDate);
@@ -66,6 +80,8 @@ export const DueCollectionConfirmModal: React.FC<DueCollectionConfirmModalProps>
     if (isOpen) {
       const activeCust = customer || null;
       setSelectedCustomer(activeCust);
+      setSelectedDueId(dueId);
+      setSelectedDueNo(dueNo);
       setCustomerSearchQuery('');
       const initAmt =
         defaultAmount !== undefined && defaultAmount > 0
@@ -78,45 +94,68 @@ export const DueCollectionConfirmModal: React.FC<DueCollectionConfirmModalProps>
       setNote('');
       setError('');
     }
-  }, [isOpen, customer, defaultAmount, defaultDate]);
+  }, [isOpen, customer, dueId, dueNo, defaultAmount, defaultDate]);
 
-  // Customer search suggestions for header flow when customer is not pre-selected
-  const filteredCustomers = useMemo(() => {
-    if (customer || selectedCustomer || !allCustomers.length) return [];
-    const q = customerSearchQuery.trim().toLowerCase();
-    if (!q) {
-      // Show customers with current due first
-      return allCustomers.filter((c) => (c.currentDue || 0) > 0).slice(0, 8);
+  const resolvedDueIndex = useMemo(() => {
+    if (externalDueIndex) return externalDueIndex;
+    if (!allCustomers.length) return [];
+    return buildDueNumberSearchIndex({
+      customers: allCustomers,
+      customerLedgers: allLedgers,
+      dailySheets: [],
+    } as any);
+  }, [externalDueIndex, allCustomers, allLedgers]);
+
+  // Customer & due number search suggestions for header flow when customer is not pre-selected
+  const { customerMatches, dueMatches, paidDueMatches } = useMemo(() => {
+    if (customer || selectedCustomer || !allCustomers.length) {
+      return { customerMatches: [], dueMatches: [], paidDueMatches: [] };
     }
-
-    return allCustomers
-      .filter((c) => {
-        const nameMatch = c.name?.toLowerCase().includes(q);
-        const shopMatch = c.shopName?.toLowerCase().includes(q);
-        const phoneMatch = c.phone?.toLowerCase().includes(q);
-        const dueNoMatch = allLedgers.some(
-          (l) =>
-            l.customerId === c.id &&
-            matchesDueNumber(l.referenceId, customerSearchQuery)
-        );
-        return nameMatch || shopMatch || phoneMatch || dueNoMatch;
-      })
-      .slice(0, 12);
-  }, [allCustomers, allLedgers, customer, selectedCustomer, customerSearchQuery]);
+    const q = customerSearchQuery.trim();
+    if (!q) {
+      return {
+        customerMatches: allCustomers.filter((c) => (c.currentDue || 0) > 0).slice(0, 8),
+        dueMatches: [],
+        paidDueMatches: [],
+      };
+    }
+    return searchCustomersAndDues(customerSearchQuery, allCustomers, resolvedDueIndex, {
+      excludePaidDues: true,
+      customerLimit: 10,
+      dueLimit: 8,
+    });
+  }, [allCustomers, resolvedDueIndex, customer, selectedCustomer, customerSearchQuery]);
 
   if (!isOpen) return null;
 
   const activeCustomer = selectedCustomer || customer;
+  const activeDueNo = selectedDueNo ?? dueNo;
+  const activeDueId = selectedDueId ?? dueId;
+  const showPaidNotice = dueMatches.length === 0 && paidDueMatches.length > 0;
 
   const handleSelectCustomer = (c: Customer) => {
     setSelectedCustomer(c);
+    setSelectedDueId(undefined);
+    setSelectedDueNo(undefined);
     setCustomerSearchQuery('');
     setCollectionAmount(c.currentDue > 0 ? String(c.currentDue) : '');
     setError('');
   };
 
+  const handleSelectDueEntry = (entry: DueNumberIndexEntry) => {
+    setSelectedCustomer(entry.customer);
+    setSelectedDueId(entry.dueId || entry.id);
+    setSelectedDueNo(entry.rawDueNo);
+    setCustomerSearchQuery('');
+    const suggestedAmt = entry.remainingAmount > 0 ? entry.remainingAmount : entry.customer.currentDue;
+    setCollectionAmount(suggestedAmt > 0 ? String(suggestedAmt) : '');
+    setError('');
+  };
+
   const handleClearSelectedCustomer = () => {
     setSelectedCustomer(null);
+    setSelectedDueId(undefined);
+    setSelectedDueNo(undefined);
     setCollectionAmount('');
     setError('');
   };
@@ -162,7 +201,8 @@ export const DueCollectionConfirmModal: React.FC<DueCollectionConfirmModalProps>
       customerId: activeCustomer.id,
       amount: amt,
       date: collectionDate,
-      dueNo: dueNo?.trim() || undefined,
+      dueId: activeDueId?.trim() || undefined,
+      dueNo: activeDueNo?.trim() || undefined,
       note: note.trim() || undefined,
     });
   };
@@ -240,44 +280,92 @@ export const DueCollectionConfirmModal: React.FC<DueCollectionConfirmModalProps>
 
               {/* Suggestions List */}
               <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100 bg-slate-50/50">
-                {filteredCustomers.length === 0 ? (
+                {customerMatches.length === 0 && dueMatches.length === 0 && !showPaidNotice ? (
                   <div className="p-4 text-center text-slate-500 text-xs">
-                    কোনো কাস্টমার পাওয়া যায়নি
+                    কোনো কাস্টমার বা বাকি নং পাওয়া যায়নি
                   </div>
                 ) : (
-                  filteredCustomers.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => handleSelectCustomer(c)}
-                      className="w-full px-3.5 py-2.5 text-left hover:bg-emerald-50 transition-colors flex items-center justify-between gap-3 cursor-pointer group"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900 group-hover:text-emerald-950 flex items-center gap-1.5 truncate">
-                          <Store className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                          <span className="truncate">{c.shopName || c.name}</span>
-                          {c.shopName && c.shopName !== c.name && (
-                            <span className="text-[11px] font-normal text-slate-500">
-                              ({c.name})
-                            </span>
-                          )}
+                  <>
+                    {customerMatches.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => handleSelectCustomer(c)}
+                        className="w-full px-3.5 py-2.5 text-left hover:bg-emerald-50 transition-colors flex items-center justify-between gap-3 cursor-pointer group"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 group-hover:text-emerald-950 flex items-center gap-1.5 truncate">
+                            <Store className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                            <span className="truncate">{c.shopName || c.name}</span>
+                            {c.shopName && c.shopName !== c.name && (
+                              <span className="text-[11px] font-normal text-slate-500">
+                                ({c.name})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
+                            {c.phone && <span>📞 {c.phone}</span>}
+                            {c.address && <span>📍 {c.address}</span>}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
-                          {c.phone && <span>📞 {c.phone}</span>}
-                          {c.address && <span>📍 {c.address}</span>}
-                        </div>
-                      </div>
 
-                      <div className="text-right shrink-0">
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block">
-                          বকেয়া
+                        <div className="text-right shrink-0">
+                          <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                            বকেয়া
+                          </span>
+                          <span className="font-mono font-bold text-rose-700 text-xs sm:text-sm">
+                            {currency} {(c.currentDue || 0).toLocaleString()}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+
+                    {dueMatches.length > 0 && (
+                      <div className="bg-sky-50/40">
+                        <div className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50 border-y border-sky-100">
+                          বাকি নং ({toBengaliDigits(dueMatches.length)})
+                        </div>
+                        {dueMatches.map((entry) => (
+                          <button
+                            key={`${entry.id}-${entry.normalizedDueNo}`}
+                            type="button"
+                            onClick={() => handleSelectDueEntry(entry)}
+                            className="w-full px-3.5 py-2 text-left hover:bg-sky-50 transition-colors flex items-center justify-between gap-2 cursor-pointer border-b border-slate-100 last:border-0"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono font-bold text-[10px]">
+                                #{formatCompactDueNumber(entry.rawDueNo)}
+                              </span>
+                              <span className="font-bold text-slate-900 text-xs truncate">
+                                {formatCustomerFullDisplayName(entry.customer)}
+                              </span>
+                            </div>
+                            <div className="shrink-0 flex items-center gap-1.5">
+                              {entry.date && (
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  {formatDate(entry.date)}
+                                </span>
+                              )}
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-mono font-bold text-[10.5px]">
+                                এখনো বাকি {currency}{toBengaliDigits(entry.remainingAmount.toLocaleString())}
+                              </span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {showPaidNotice && (
+                      <div className="px-3.5 py-2.5 bg-slate-50 text-slate-500 text-xs flex items-center justify-between gap-2 select-none">
+                        <span className="font-medium">
+                          বাকি নং {formatCompactDueNumber(paidDueMatches[0].rawDueNo)} পরিশোধিত হয়ে গেছে
                         </span>
-                        <span className="font-mono font-bold text-rose-700 text-xs sm:text-sm">
-                          {currency} {(c.currentDue || 0).toLocaleString()}
+                        <span className="text-[11px] text-slate-400 truncate max-w-[45%]">
+                          {formatCustomerFullDisplayName(paidDueMatches[0].customer)}
                         </span>
                       </div>
-                    </button>
-                  ))
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -321,9 +409,9 @@ export const DueCollectionConfirmModal: React.FC<DueCollectionConfirmModalProps>
                 {activeCustomer.address && (
                   <span className="text-slate-500">ঠিকানা: {activeCustomer.address}</span>
                 )}
-                {dueNo && (
+                {activeDueNo && (
                   <span className="rounded bg-emerald-200/70 px-1.5 py-0.5 text-[10px] font-mono font-bold text-emerald-900">
-                    বাকি নং: {formatDueNumber(dueNo)}
+                    বাকি নং: {formatCompactDueNumber(activeDueNo)}
                   </span>
                 )}
               </div>

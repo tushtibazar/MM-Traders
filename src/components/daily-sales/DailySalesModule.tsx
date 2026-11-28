@@ -53,6 +53,9 @@ import {
   getMostRecentSavedDue,
   buildDueNumberSearchIndex,
   DueNumberIndexEntry,
+  getCustomerOutstandingDuesSorted,
+  formatCompactDueNumber,
+  AllocatedDueItem,
 } from '../../utils/dueUtils';
 import {
   isCursorAtStart,
@@ -487,6 +490,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
   // DUE COLLECTION CONFIRMATION POPUP MODAL STATE
   const [dueConfirmModalOpen, setDueConfirmModalOpen] = useState<boolean>(false);
   const [confirmModalCustomer, setConfirmModalCustomer] = useState<Customer | null>(null);
+  const [confirmModalDueId, setConfirmModalDueId] = useState<string | undefined>(undefined);
   const [confirmModalDueNo, setConfirmModalDueNo] = useState<string | undefined>(undefined);
   const [confirmModalDefaultAmount, setConfirmModalDefaultAmount] = useState<number | undefined>(undefined);
   const [confirmModalTargetRowId, setConfirmModalTargetRowId] = useState<string | null>(null);
@@ -1380,6 +1384,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     if (sheet.dueCollectionEntries && sheet.dueCollectionEntries.length > 0) {
       loadedDueCollectionRows = sheet.dueCollectionEntries.map((e) => ({
         id: e.id,
+        dueId: e.dueId,
         dueNo: e.dueNo,
         customerId: e.customerId,
         customerName: e.customerName,
@@ -1515,6 +1520,8 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
         setPinModalOpen(false);
         setDueConfirmModalOpen(false);
         setConfirmModalCustomer(null);
+        setConfirmModalDueId(undefined);
+        setConfirmModalDueNo(undefined);
         setConfirmModalTargetRowId(null);
         setActiveTab('entry');
 
@@ -1804,13 +1811,28 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
   const handleUpdateDueCollectionRow = (id: string, field: keyof DueItemRow, value: any) => {
     if (isLockedForEdit) return;
     setDueCollectionRows((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, [field]: value } : r))
+      prev.map((r) => {
+        if (r.id !== id) return r;
+        if (field === 'description') {
+          const isCleared = !String(value || '').trim();
+          return {
+            ...r,
+            description: value,
+            foundFromDueNo: undefined,
+            ...(isCleared
+              ? { customerId: undefined, customerName: undefined, shopName: undefined, dueId: undefined, dueNo: undefined }
+              : {}),
+          };
+        }
+        return { ...r, [field]: value };
+      })
     );
   };
 
   const handleSelectCustomerForDueCollection = (rowId: string, customer: Customer) => {
     if (isLockedForEdit) return;
-    const match = outstandingDuesList.find((item) => item.customerId === customer.id && item.dueNo);
+    const { sortedDues, oldestDueId } = getCustomerOutstandingDuesSorted(customer, db);
+    const defaultDue = sortedDues.find((d) => d.id === oldestDueId) || sortedDues[0];
     setDueCollectionRows((prev) =>
       prev.map((r) =>
         r.id === rowId
@@ -1819,8 +1841,46 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
               customerId: customer.id,
               customerName: customer.name,
               shopName: customer.shopName,
-              description: customer.shopName,
-              dueNo: match?.dueNo || r.dueNo || '',
+              description: customer.shopName || customer.name,
+              dueId: defaultDue?.id,
+              dueNo: defaultDue?.rawDueNo || '',
+              foundFromDueNo: undefined,
+            }
+          : r
+      )
+    );
+  };
+
+  const handleSelectDueEntryForDueCollection = (rowId: string, entry: DueNumberIndexEntry) => {
+    if (isLockedForEdit) return;
+    const customer = entry.customer;
+    setDueCollectionRows((prev) =>
+      prev.map((r) =>
+        r.id === rowId
+          ? {
+              ...r,
+              customerId: customer.id,
+              customerName: customer.name,
+              shopName: customer.shopName,
+              description: customer.shopName || customer.name,
+              dueId: entry.dueId || entry.id,
+              dueNo: entry.rawDueNo,
+              foundFromDueNo: entry.rawDueNo,
+            }
+          : r
+      )
+    );
+  };
+
+  const handleSelectChipDueForCollection = (rowId: string, chip: AllocatedDueItem) => {
+    if (isLockedForEdit) return;
+    setDueCollectionRows((prev) =>
+      prev.map((r) =>
+        r.id === rowId
+          ? {
+              ...r,
+              dueId: chip.id,
+              dueNo: chip.rawDueNo,
             }
           : r
       )
@@ -1843,8 +1903,18 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
       return;
     }
 
+    let resolvedDueId = row.dueId;
+    let resolvedDueNo = row.dueNo;
+    if (!resolvedDueNo) {
+      const { sortedDues, oldestDueId } = getCustomerOutstandingDuesSorted(cust, db);
+      const defaultDue = sortedDues.find((d) => d.id === oldestDueId) || sortedDues[0];
+      resolvedDueId = defaultDue?.id;
+      resolvedDueNo = defaultDue?.rawDueNo;
+    }
+
     setConfirmModalCustomer(cust);
-    setConfirmModalDueNo(row.dueNo);
+    setConfirmModalDueId(resolvedDueId);
+    setConfirmModalDueNo(resolvedDueNo);
     setConfirmModalDefaultAmount(
       row.amount !== '' && Number(row.amount) > 0 ? Number(row.amount) : cust.currentDue
     );
@@ -1974,6 +2044,9 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     setIsRouteDueModalOpen(false);
     if (isLockedForEdit) return;
 
+    const { sortedDues, oldestDueId } = getCustomerOutstandingDuesSorted(customer, db);
+    const defaultDue = sortedDues.find((d) => d.id === oldestDueId) || sortedDues[0];
+
     // Check if there is already an existing unverified row for this customer, or create a new row
     let targetRowId: string | null = null;
     const existingUnverified = dueCollectionRows.find(
@@ -1991,6 +2064,8 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                 customerName: customer.name,
                 shopName: customer.shopName,
                 description: customer.shopName || customer.name,
+                dueId: defaultDue?.id,
+                dueNo: defaultDue?.rawDueNo || '',
                 amount: customer.currentDue,
               }
             : r
@@ -2007,6 +2082,8 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
           customerName: customer.name,
           shopName: customer.shopName,
           description: customer.shopName || customer.name,
+          dueId: defaultDue?.id,
+          dueNo: defaultDue?.rawDueNo || '',
           amount: customer.currentDue,
         },
       ]);
@@ -2014,7 +2091,8 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
 
     // Open confirmation popup immediately so the owner can confirm and enter PIN
     setConfirmModalCustomer(customer);
-    setConfirmModalDueNo(undefined);
+    setConfirmModalDueId(defaultDue?.id);
+    setConfirmModalDueNo(defaultDue?.rawDueNo);
     setConfirmModalDefaultAmount(customer.currentDue);
     setConfirmModalTargetRowId(targetRowId);
     setDueConfirmModalOpen(true);
@@ -2023,6 +2101,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
   // Execute collection when confirmed with correct PIN in DueCollectionConfirmModal
   const handleExecuteConfirmedDueCollection = (collectionData: {
     customerId: string;
+    dueId?: string;
     dueNo?: string;
     amount: number;
     date: string;
@@ -2035,12 +2114,14 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
 
     try {
       const payment = recordDueCollection({
+        dueId: collectionData.dueId,
         dueNo: collectionData.dueNo,
         customerId: cust.id,
         amount: collectionData.amount,
         date: collectionData.date,
         receivedBy: selectedSR,
         note: `দৈনিক হিসাব বাকি আদায় #${collectionData.dueNo || ''} (${selectedRoute})`,
+        source: 'ডেইলি হিসাব',
       });
 
       // Update the row in dueCollectionRows
@@ -2055,6 +2136,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
               customerName: cust.name,
               shopName: cust.shopName,
               description: cust.shopName,
+              dueId: collectionData.dueId || r.dueId,
               dueNo: collectionData.dueNo || r.dueNo,
               amount: collectionData.amount,
               isSavedToLedger: true,
@@ -2071,6 +2153,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
             customerName: cust.name,
             shopName: cust.shopName,
             description: cust.shopName,
+            dueId: collectionData.dueId,
             dueNo: collectionData.dueNo,
             amount: collectionData.amount,
             isSavedToLedger: true,
@@ -2094,6 +2177,8 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     } finally {
       setDueConfirmModalOpen(false);
       setConfirmModalCustomer(null);
+      setConfirmModalDueId(undefined);
+      setConfirmModalDueNo(undefined);
       setConfirmModalTargetRowId(null);
     }
   };
@@ -2156,12 +2241,14 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
 
     try {
       const payment = recordDueCollection({
+        dueId: row.dueId,
         dueNo: row.dueNo,
         customerId: cust.id,
         amount: amt,
         date: selectedDate,
         receivedBy: selectedSR,
         note: `দৈনিক হিসাব বাকি আদায় #${row.dueNo || ''} (${selectedRoute})`,
+        source: 'ডেইলি হিসাব',
       });
 
       setDueCollectionRows((prev) =>
@@ -2678,6 +2765,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
         .filter((r) => r.description.trim() || Number(r.amount) > 0)
         .map((r) => ({
           id: r.id,
+          dueId: r.dueId,
           dueNo: r.dueNo,
           customerId: r.customerId,
           customerName: r.customerName,
@@ -5310,8 +5398,8 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                                   <span className="font-mono">{matchedCustomer.phone}</span>
                                 )}
                                 {row.dueNo && (
-                                  <span className="font-mono text-slate-500 font-bold bg-slate-100 px-1 py-0.2 rounded border border-slate-200 text-[10px]">
-                                    {formatDueNumber(row.dueNo)}
+                                  <span className="font-mono text-slate-700 font-bold bg-slate-100 px-1.5 py-0.2 rounded border border-slate-200 text-[10px]">
+                                    বাকি নং {formatCompactDueNumber(row.dueNo)}
                                   </span>
                                 )}
                               </div>
@@ -5348,25 +5436,125 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                                 }}
                                 value={row.description}
                                 customers={db.customers}
+                                dueIndex={dueNumberSearchIndex}
+                                excludePaidDues={true}
+                                allowNewCustomerHint={false}
                                 selectedCustomer={matchedCustomer || null}
                                 currency={currency}
                                 onSelectCustomer={(c) => handleSelectCustomerForDueCollection(row.id, c)}
+                                onSelectDueNumberMatch={(entry) =>
+                                  handleSelectDueEntryForDueCollection(row.id, entry)
+                                }
                                 onChange={(t: string) => handleUpdateDueCollectionRow(row.id, 'description', t)}
-                                placeholder="দোকান বা কাস্টমার নির্বাচন করুন..."
+                                placeholder="দোকান, কাস্টমারের নাম বা বাকি নং..."
                                 disabled={isLockedForEdit}
                               />
-                              {matchedCustomer && (
-                                <div className="flex items-center gap-2 text-[10px] mt-0.5">
-                                  <span className="text-rose-700 font-bold">
-                                    মোট বাকি: {currency} {matchedCustomer.currentDue.toLocaleString()}
-                                  </span>
-                                  {matchedCustomer.phone && (
-                                    <span className="font-mono text-slate-500">
-                                      {matchedCustomer.phone}
+                              {matchedCustomer && (() => {
+                                const { sortedDues, oldestDueId } = getCustomerOutstandingDuesSorted(
+                                  matchedCustomer,
+                                  db
+                                );
+                                const selectedDue =
+                                  sortedDues.find(
+                                    (d) =>
+                                      (row.dueId && d.id === row.dueId) ||
+                                      (row.dueNo &&
+                                        formatCompactDueNumber(d.rawDueNo) === formatCompactDueNumber(row.dueNo))
+                                  ) ||
+                                  sortedDues.find((d) => d.id === oldestDueId) ||
+                                  sortedDues[0];
+
+                                const fullTooltip = sortedDues
+                                  .map(
+                                    (d) =>
+                                      `বাকি নং ${formatCompactDueNumber(d.rawDueNo)}: ${currency}${d.remainingAmount.toLocaleString()}`
+                                  )
+                                  .join(' | ');
+
+                                const isMoreThanFour = !row.foundFromDueNo && sortedDues.length > 4;
+                                const visibleChips = row.foundFromDueNo
+                                  ? selectedDue
+                                    ? [selectedDue]
+                                    : []
+                                  : isMoreThanFour
+                                  ? sortedDues.slice(0, 3)
+                                  : sortedDues;
+                                const lastChip = isMoreThanFour ? sortedDues[sortedDues.length - 1] : null;
+                                const hiddenCount = isMoreThanFour ? sortedDues.length - 4 : 0;
+
+                                const renderChip = (chip: AllocatedDueItem, keySuffix?: string) => {
+                                  const isSelected = selectedDue?.id === chip.id;
+                                  return (
+                                    <button
+                                      key={`${chip.id}${keySuffix || ''}`}
+                                      type="button"
+                                      onClick={() => handleSelectChipDueForCollection(row.id, chip)}
+                                      title={`বাকি নং ${formatCompactDueNumber(chip.rawDueNo)} — এখনো বাকি ${currency}${chip.remainingAmount.toLocaleString()}`}
+                                      className={`inline-flex items-center gap-0.5 px-1 py-px rounded font-mono text-[9.5px] leading-tight shrink-0 transition cursor-pointer border ${
+                                        isSelected
+                                          ? 'bg-slate-900 text-white border-slate-900 font-bold shadow-2xs'
+                                          : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200 font-semibold'
+                                      }`}
+                                    >
+                                      <span>{formatCompactDueNumber(chip.rawDueNo)}</span>
+                                      {isSelected && (
+                                        <span className="text-[8px] font-bengali font-bold text-amber-300 ml-0.5">
+                                          নির্বাচিত
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                };
+
+                                return (
+                                  <div
+                                    className="flex items-center gap-1 flex-nowrap overflow-hidden whitespace-nowrap text-[10px] mt-0.5"
+                                    title={fullTooltip || undefined}
+                                  >
+                                    <span className="text-rose-700 font-bold shrink-0">
+                                      মোট বাকি: {currency} {matchedCustomer.currentDue.toLocaleString()}
                                     </span>
-                                  )}
-                                </div>
-                              )}
+
+                                    {selectedDue ? (
+                                      <>
+                                        <span className="text-slate-300 shrink-0">|</span>
+                                        <span className="text-slate-600 font-semibold shrink-0">বাকি নং</span>
+                                        {visibleChips.map((chip, cIdx) => (
+                                          <React.Fragment key={chip.id}>
+                                            {cIdx > 0 && (
+                                              <span className="text-slate-400 shrink-0">·</span>
+                                            )}
+                                            {renderChip(chip)}
+                                          </React.Fragment>
+                                        ))}
+                                        {isMoreThanFour && lastChip && (
+                                          <>
+                                            <span className="text-slate-400 shrink-0">…</span>
+                                            {renderChip(lastChip, '-last')}
+                                            <span className="text-slate-500 font-semibold shrink-0">
+                                              (+{toBengaliDigits(hiddenCount)})
+                                            </span>
+                                          </>
+                                        )}
+                                        {!row.foundFromDueNo && sortedDues.length > 1 && (
+                                          <span className="text-slate-500 font-medium shrink-0">
+                                            ({toBengaliDigits(sortedDues.length)} টি)
+                                          </span>
+                                        )}
+                                        <span className="text-slate-600 font-medium truncate">
+                                          · এই বাকির বাকি {currency}{toBengaliDigits(selectedDue.remainingAmount.toLocaleString())}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      matchedCustomer.phone && (
+                                        <span className="font-mono text-slate-500 truncate">
+                                          {matchedCustomer.phone}
+                                        </span>
+                                      )
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           )}
                         </div>
@@ -5901,7 +6089,9 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
       <DueCollectionConfirmModal
         isOpen={dueConfirmModalOpen}
         customer={confirmModalCustomer}
+        dueId={confirmModalDueId}
         dueNo={confirmModalDueNo}
+        dueIndex={dueNumberSearchIndex}
         defaultAmount={confirmModalDefaultAmount}
         defaultDate={selectedDate}
         correctPin={db.settings.securityPin || currentUser.pin || '1234'}
@@ -5909,6 +6099,8 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
         onClose={() => {
           setDueConfirmModalOpen(false);
           setConfirmModalCustomer(null);
+          setConfirmModalDueId(undefined);
+          setConfirmModalDueNo(undefined);
           setConfirmModalTargetRowId(null);
         }}
       />

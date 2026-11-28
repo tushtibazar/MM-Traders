@@ -107,6 +107,7 @@ interface AppContextType {
     note?: string;
   }) => { customer: Customer; dueNo: string; ledgerEntry: CustomerLedgerEntry };
   recordDueCollection: (input: {
+    dueId?: string;
     dueNo?: string;
     customerId: string;
     amount: number;
@@ -1059,6 +1060,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const recordDueCollection = (input: {
+    dueId?: string;
     dueNo?: string;
     customerId: string;
     amount: number;
@@ -1074,12 +1076,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const newDue = Math.max(0, customer.currentDue - amount);
-    const receiptNo = `REC-${input.dueNo || Date.now().toString().slice(-6)}`;
+    const cleanDueNo = input.dueNo?.trim() || undefined;
+    const receiptNo = `REC-${cleanDueNo || Date.now().toString().slice(-6)}`;
     const collectionSource = input.source || 'বাকি পেজ';
 
     const newPayment: Payment = {
       id: `pay-due-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       receiptNo,
+      ...(input.dueId ? { dueId: input.dueId } : {}),
+      ...(cleanDueNo ? { dueNo: cleanDueNo } : {}),
       date: input.date,
       customerId: customer.id,
       customerName: customer.name,
@@ -1099,10 +1104,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       customerId: customer.id,
       date: input.date,
       type: 'payment',
-      referenceId: input.dueNo || receiptNo,
+      referenceId: cleanDueNo || receiptNo,
+      ...(cleanDueNo ? { dueNo: cleanDueNo } : {}),
+      ...(input.dueId ? { dueId: input.dueId } : {}),
       description: input.note
         ? `${input.note} [${collectionSource}]`
-        : `বাকি জমা # ${input.dueNo || receiptNo} (${customer.shopName || customer.name}) [${collectionSource}]`,
+        : `বাকি জমা # ${cleanDueNo || receiptNo} (${customer.shopName || customer.name}) [${collectionSource}]`,
       debit: 0,
       credit: amount,
       balance: newDue,
