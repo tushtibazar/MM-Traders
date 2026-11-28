@@ -146,6 +146,56 @@ const createEmptyDueRow = (dueNo?: string, isManual?: boolean): DueItemRow => {
   };
 };
 
+export const createEmptyDenominationMap = (): DenominationMap => ({
+  1000: '',
+  500: '',
+  200: '',
+  100: '',
+  50: '',
+  20: '',
+  10: '',
+  5: '',
+  other: '',
+  otherEntries: [],
+});
+
+export interface EmptyDailyFormDefaults {
+  route: string;
+  date: string;
+  sr: string;
+  dsr: string;
+}
+
+export const getSheetLockStorageKey = (sheetId: string) => `mm_traders_sheet_lock_${sheetId}`;
+
+export const createEmptyDailyForm = (
+  defaults: EmptyDailyFormDefaults,
+  dbForSuggestions?: any
+) => {
+  const rows = [createEmptyRow()];
+  const damageRows = [createEmptyDamageRow()];
+  const baseDueRows = [createEmptyDueRow()];
+  const todayDueRows = dbForSuggestions
+    ? syncDueNumberSuggestions(baseDueRows, dbForSuggestions)
+    : baseDueRows;
+  const dueCollectionRows = [createEmptyDueRow()];
+  const cashDenominations = createEmptyDenominationMap();
+  return {
+    selectedRoute: defaults.route,
+    selectedDate: defaults.date,
+    selectedSR: defaults.sr,
+    selectedDSR: defaults.dsr,
+    rows,
+    damageRows,
+    todayDueRows,
+    dueCollectionRows,
+    cashDenominations,
+    dailyExpense: 0,
+    dailyLess: 0,
+    dailyShort: 0,
+  };
+};
+
 export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
   initialSheetId,
   onClearInitialSheetId,
@@ -254,64 +304,43 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
   const isSalesLocked = isSalesTableLocked || isLockedForEdit;
   const isDamageLocked = isDamageTableLocked || isLockedForEdit;
 
-  // Helpers for record-level lock persistence (localStorage and database)
-  const getLockStorageKey = (date: string, route?: string, sr?: string) => {
-    return `mm_traders_table_lock_${date}_${(route || '').trim()}_${(sr || '').trim()}`;
-  };
-
+  // Helpers for record-level lock persistence (strictly scoped to one saved sheetId + table, never by date+route+sr)
   const getPersistedLockState = (
-    date: string,
-    route?: string,
-    sr?: string,
-    sheetId?: string
+    sheetId?: string | null
   ): { isSalesTableLocked?: boolean; isDamageTableLocked?: boolean } => {
+    if (!sheetId) return {};
     try {
-      if (sheetId) {
-        const rawSheet = localStorage.getItem(`mm_traders_sheet_lock_${sheetId}`);
-        if (rawSheet) return JSON.parse(rawSheet);
-      }
-      const raw = localStorage.getItem(getLockStorageKey(date, route, sr));
-      if (raw) return JSON.parse(raw);
+      const rawSheet = localStorage.getItem(getSheetLockStorageKey(sheetId));
+      if (rawSheet) return JSON.parse(rawSheet);
     } catch {}
     return {};
   };
 
   const setPersistedLockState = (
-    date: string,
-    route: string | undefined,
-    sr: string | undefined,
-    update: { isSalesTableLocked?: boolean; isDamageTableLocked?: boolean },
-    sheetId?: string | null
+    sheetId: string | null | undefined,
+    update: { isSalesTableLocked?: boolean; isDamageTableLocked?: boolean }
   ) => {
+    if (!sheetId) return;
     try {
-      const key = getLockStorageKey(date, route, sr);
-      const existing = getPersistedLockState(date, route, sr, sheetId || undefined);
+      const existing = getPersistedLockState(sheetId);
       const merged = { ...existing, ...update };
-      localStorage.setItem(key, JSON.stringify(merged));
-      if (sheetId) {
-        localStorage.setItem(`mm_traders_sheet_lock_${sheetId}`, JSON.stringify(merged));
-      }
+      localStorage.setItem(getSheetLockStorageKey(sheetId), JSON.stringify(merged));
     } catch {}
   };
 
-  const persistLocks = (salesLocked: boolean, damageLocked: boolean) => {
-    // 1. Persist to localStorage
-    setPersistedLockState(
-      selectedDate,
-      selectedRoute,
-      selectedSR,
-      {
-        isSalesTableLocked: salesLocked,
-        isDamageTableLocked: damageLocked,
-      },
-      currentSheetId
-    );
+  const persistLocks = (salesLocked: boolean, damageLocked: boolean, sheetIdOverride?: string | null) => {
+    const targetSheetId = sheetIdOverride !== undefined ? sheetIdOverride : currentSheetId;
+    if (!targetSheetId) {
+      // Unsaved blank/new forms never persist table locks into storage
+      return;
+    }
 
-    // 2. Persist to database if record already exists
-    const targetSheet = currentSheetId
-      ? (db.dailySheets || []).find((s) => s.id === currentSheetId)
-      : findExistingCombinationSheet(selectedDate, selectedRoute, selectedSR, selectedDSR);
+    setPersistedLockState(targetSheetId, {
+      isSalesTableLocked: salesLocked,
+      isDamageTableLocked: damageLocked,
+    });
 
+    const targetSheet = (db.dailySheets || []).find((s) => s.id === targetSheetId);
     if (targetSheet) {
       updateDailySheetTableLocks(targetSheet.id, salesLocked, damageLocked);
     }
@@ -426,18 +455,15 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
   const focusDenominationLastRef = useRef<(() => void) | null>(null);
   const focusExpenseRef = useRef<(() => void) | null>(null);
 
+  const routeSelectRef = useRef<HTMLSelectElement | null>(null);
+  const dsrSelectRef = useRef<HTMLSelectElement | null>(null);
+  const [highlightHeaderSelectors, setHighlightHeaderSelectors] = useState<boolean>(false);
+  const highlightTimerRef = useRef<any>(null);
+
   // Cash Denomination & Reconciliation State
-  const [cashDenominations, setCashDenominations] = useState<DenominationMap>({
-    1000: '',
-    500: '',
-    200: '',
-    100: '',
-    50: '',
-    20: '',
-    10: '',
-    5: '',
-    other: '',
-  });
+  const [cashDenominations, setCashDenominations] = useState<DenominationMap>(() =>
+    createEmptyDenominationMap()
+  );
   const [dailyExpense, setDailyExpense] = useState<number>(0);
   const [dailyLess, setDailyLess] = useState<number>(0);
   const [dailyShort, setDailyShort] = useState<number>(0);
@@ -1109,10 +1135,65 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     dailyShort,
   ]);
 
+  const hasAnyFormBodyData = useCallback((): boolean => {
+    const hasRows = rows.some((r) =>
+      Boolean(
+        r.productName?.trim() ||
+          r.productId ||
+          (r.quantityOut !== '' && Number(r.quantityOut) > 0) ||
+          (r.returned !== '' && Number(r.returned) > 0)
+      )
+    );
+    if (hasRows) return true;
+
+    const hasDmg = damageRows.some((r) =>
+      Boolean(
+        r.productName?.trim() ||
+          r.productId ||
+          (r.quantityOut !== '' && Number(r.quantityOut) > 0)
+      )
+    );
+    if (hasDmg) return true;
+
+    const hasTodayDue = todayDueRows.some((r) =>
+      Boolean(
+        r.customerId ||
+          r.customerName?.trim() ||
+          r.shopName?.trim() ||
+          r.description?.trim() ||
+          (r.amount !== '' && Number(r.amount) > 0)
+      )
+    );
+    if (hasTodayDue) return true;
+
+    const hasColl = dueCollectionRows.some((r) =>
+      Boolean(
+        r.customerId ||
+          r.customerName?.trim() ||
+          r.shopName?.trim() ||
+          r.description?.trim() ||
+          (r.amount !== '' && Number(r.amount) > 0)
+      )
+    );
+    if (hasColl) return true;
+
+    const hasDenoms =
+      DENOMINATION_LIST.some((d) => Number(cashDenominations[d]) > 0) ||
+      Number(cashDenominations.other) > 0 ||
+      (Array.isArray(cashDenominations.otherEntries) &&
+        cashDenominations.otherEntries.some((e) => Number(e.amount) > 0 || Boolean(e.label?.trim())));
+    if (hasDenoms) return true;
+
+    if (Number(dailyExpense) > 0 || Number(dailyLess) > 0 || Number(dailyShort) > 0) return true;
+    return false;
+  }, [rows, damageRows, todayDueRows, dueCollectionRows, cashDenominations, dailyExpense, dailyLess, dailyShort]);
+
   const isFormDirty = useCallback((): boolean => {
+    if (isLockedForEdit) return false;
+    if (!currentSheetId && !hasAnyFormBodyData()) return false;
     if (!lastSavedSnapshotRef.current) return false;
     return computeSnapshot() !== lastSavedSnapshotRef.current;
-  }, [computeSnapshot]);
+  }, [isLockedForEdit, currentSheetId, hasAnyFormBodyData, computeSnapshot]);
 
   // Register navigation guard with AppContext
   useEffect(() => {
@@ -1149,6 +1230,20 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     totalTodayDueAmount,
   ]);
 
+  // Unmount cleanup: clear guards, snapshot, timers
+  useEffect(() => {
+    return () => {
+      registerUnsavedChangesGuard(null);
+      lastSavedSnapshotRef.current = '';
+      if (notificationTimeoutRef.current) {
+        clearTimeout(notificationTimeoutRef.current);
+      }
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, [registerUnsavedChangesGuard]);
+
   // beforeunload protection for tab close / reload while dirty
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -1184,7 +1279,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     const status = sheet.status === 'confirmed' || sheet.status === 'completed' ? 'completed' : 'pending';
     setCurrentSheetStatus(status);
 
-    const storedLocks = getPersistedLockState(sheet.date, sheet.routeOrVan, sheet.srName, sheet.id);
+    const storedLocks = getPersistedLockState(sheet.id);
     const resolvedSalesLock = sheet.isSalesTableLocked !== undefined
       ? Boolean(sheet.isSalesTableLocked)
       : (storedLocks.isSalesTableLocked !== undefined ? Boolean(storedLocks.isSalesTableLocked) : false);
@@ -1249,24 +1344,23 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     setDamageRows(loadedDamageRows);
 
     // Load Due (বাকি) dynamic tables if present
+    let loadedTodayDueRows: DueItemRow[];
     if (sheet.todayDueEntries && sheet.todayDueEntries.length > 0) {
-      setTodayDueRows(
-        sheet.todayDueEntries.map((e) => ({
-          id: e.id,
-          dueId: e.dueId || e.id,
-          dueNo: e.dueNo,
-          customerId: e.customerId,
-          customerName: e.customerName,
-          shopName: e.shopName,
-          description: e.description,
-          amount: e.amount,
-          isSavedToLedger: e.isSavedToLedger ?? true,
-          ledgerId: e.ledgerId,
-          isManualDueNo: true,
-        }))
-      );
+      loadedTodayDueRows = sheet.todayDueEntries.map((e) => ({
+        id: e.id,
+        dueId: e.dueId || e.id,
+        dueNo: e.dueNo,
+        customerId: e.customerId,
+        customerName: e.customerName,
+        shopName: e.shopName,
+        description: e.description,
+        amount: e.amount,
+        isSavedToLedger: e.isSavedToLedger ?? true,
+        ledgerId: e.ledgerId,
+        isManualDueNo: true,
+      }));
     } else if (sheet.todayDue && sheet.todayDue > 0) {
-      setTodayDueRows([
+      loadedTodayDueRows = [
         {
           id: `due-init-1`,
           dueId: `due-init-1`,
@@ -1276,41 +1370,52 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
           isSavedToLedger: true,
           isManualDueNo: true,
         },
-      ]);
+      ];
     } else {
-      setTodayDueRows(syncDueNumberSuggestions([createEmptyDueRow()], db));
+      loadedTodayDueRows = syncDueNumberSuggestions([createEmptyDueRow()], db);
     }
+    setTodayDueRows(loadedTodayDueRows);
 
+    let loadedDueCollectionRows: DueItemRow[];
     if (sheet.dueCollectionEntries && sheet.dueCollectionEntries.length > 0) {
-      setDueCollectionRows(
-        sheet.dueCollectionEntries.map((e) => ({
-          id: e.id,
-          dueNo: e.dueNo,
-          customerId: e.customerId,
-          customerName: e.customerName,
-          shopName: e.shopName,
-          description: e.description,
-          amount: e.amount,
-          isSavedToLedger: e.isSavedToLedger ?? true,
-          pinVerified: e.pinVerified ?? true,
-        }))
-      );
+      loadedDueCollectionRows = sheet.dueCollectionEntries.map((e) => ({
+        id: e.id,
+        dueNo: e.dueNo,
+        customerId: e.customerId,
+        customerName: e.customerName,
+        shopName: e.shopName,
+        description: e.description,
+        amount: e.amount,
+        isSavedToLedger: e.isSavedToLedger ?? true,
+        pinVerified: e.pinVerified ?? true,
+      }));
     } else if (sheet.dueCollection && sheet.dueCollection > 0) {
-      setDueCollectionRows([{ id: `coll-init-1`, description: 'বকেয়া আদায়', amount: sheet.dueCollection, isSavedToLedger: true, pinVerified: true }]);
+      loadedDueCollectionRows = [
+        {
+          id: `coll-init-1`,
+          description: 'বকেয়া আদায়',
+          amount: sheet.dueCollection,
+          isSavedToLedger: true,
+          pinVerified: true,
+        },
+      ];
     } else {
-      setDueCollectionRows([createEmptyDueRow()]);
+      loadedDueCollectionRows = [createEmptyDueRow()];
     }
+    setDueCollectionRows(loadedDueCollectionRows);
 
     // Load Cash Denominations and Expense
-    if (sheet.cashDenominations) {
-      setCashDenominations(sheet.cashDenominations as DenominationMap);
-    } else {
-      setCashDenominations({ 1000: '', 500: '', 200: '', 100: '', 50: '', 20: '', 10: '', 5: '', other: '' });
-    }
+    const loadedDenoms: DenominationMap = sheet.cashDenominations
+      ? { ...createEmptyDenominationMap(), ...(sheet.cashDenominations as DenominationMap) }
+      : createEmptyDenominationMap();
+    setCashDenominations(loadedDenoms);
     setDailyExpense(sheet.marketExpense || 0);
     setDailyLess(sheet.lessAmount || sheet.dailyLess || 0);
     setDailyShort(sheet.shortAmount || sheet.dailyShort || 0);
 
+    setShowUnlockModal(false);
+    setIsSavingStage(null);
+    setDueNumberErrors({});
     setLastSavedSheet(sheet);
     setSelectedSalesRowId(null);
     setSelectedDamageRowId(null);
@@ -1322,16 +1427,136 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
       dsr: sheet.dsrName,
       rows: loadedRows,
       damageRows: loadedDamageRows,
-      todayDueRows: sheet.todayDueEntries || (sheet.todayDue ? [{ id: 'due-init-1', dueNo: '', description: '', amount: sheet.todayDue }] : []),
-      dueCollectionRows: sheet.dueCollectionEntries || (sheet.dueCollection ? [{ id: 'coll-init-1', description: '', amount: sheet.dueCollection }] : []),
-      cashDenominations: sheet.cashDenominations as DenominationMap,
+      todayDueRows: loadedTodayDueRows,
+      dueCollectionRows: loadedDueCollectionRows,
+      cashDenominations: loadedDenoms,
       expense: sheet.marketExpense || 0,
       less: sheet.lessAmount || sheet.dailyLess || 0,
       short: sheet.shortAmount || sheet.dailyShort || 0,
     });
   };
 
-  // Check if an initialSheetId was provided or if an existing combination sheet is present
+  // Helper to clear any transient draft storage keys
+  const clearTransientDraftStorage = useCallback(() => {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('daily_sales_draft')) {
+          keysToRemove.push(key);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {}
+    try {
+      const sKeysToRemove: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const key = sessionStorage.key(i);
+        if (key && key.startsWith('daily_sales_draft')) {
+          sKeysToRemove.push(key);
+        }
+      }
+      sKeysToRemove.forEach((k) => sessionStorage.removeItem(k));
+    } catch {}
+  }, []);
+
+  // ONE unified resetDailyForm function — clears only in-memory form state (never saved records)
+  const resetDailyForm = useCallback(
+    (options?: {
+      header?: Partial<EmptyDailyFormDefaults>;
+      silent?: boolean;
+      toastMessage?: string;
+    }) => {
+      try {
+        clearTransientDraftStorage();
+
+        const defaults: EmptyDailyFormDefaults = {
+          route: options?.header?.route !== undefined ? options.header.route : (availableRoutes[0] || ''),
+          date: options?.header?.date !== undefined ? options.header.date : todayDateStr,
+          sr: options?.header?.sr !== undefined ? options.header.sr : (availableSRs[0] || ''),
+          dsr:
+            options?.header?.dsr !== undefined
+              ? options.header.dsr
+              : ((db.deliveryRepresentatives || []).find((d) => d.active !== false)?.name || ''),
+        };
+
+        const emptyForm = createEmptyDailyForm(defaults, db);
+
+        setSelectedRoute(emptyForm.selectedRoute);
+        setSelectedDate(emptyForm.selectedDate);
+        setSelectedSR(emptyForm.selectedSR);
+        setSelectedDSR(emptyForm.selectedDSR);
+
+        setCurrentSheetId(null);
+        setCurrentSheetStatus('pending');
+        setIsLockedForEdit(false);
+        setIsSalesTableLocked(false);
+        setIsDamageTableLocked(false);
+        setShowUnlockModal(false);
+
+        setSelectedSalesRowId(null);
+        setSelectedDamageRowId(null);
+
+        setRows(emptyForm.rows);
+        setDamageRows(emptyForm.damageRows);
+        setTodayDueRows(emptyForm.todayDueRows);
+        setDueCollectionRows(emptyForm.dueCollectionRows);
+        setCashDenominations(emptyForm.cashDenominations);
+        setDailyExpense(emptyForm.dailyExpense);
+        setDailyLess(emptyForm.dailyLess);
+        setDailyShort(emptyForm.dailyShort);
+
+        setDueNumberErrors({});
+        setLastSavedSheet(null);
+        setPreviewSheet(null);
+        setIsPreviewModalOpen(false);
+        setPreviewInitialAction(null);
+        setPendingDueCollectionRow(null);
+        setPinModalOpen(false);
+        setDueConfirmModalOpen(false);
+        setConfirmModalCustomer(null);
+        setConfirmModalTargetRowId(null);
+        setActiveTab('entry');
+
+        lastSavedSnapshotRef.current = computeSnapshot({
+          route: emptyForm.selectedRoute,
+          date: emptyForm.selectedDate,
+          sr: emptyForm.selectedSR,
+          dsr: emptyForm.selectedDSR,
+          rows: emptyForm.rows,
+          damageRows: emptyForm.damageRows,
+          todayDueRows: emptyForm.todayDueRows,
+          dueCollectionRows: emptyForm.dueCollectionRows,
+          cashDenominations: emptyForm.cashDenominations,
+          expense: emptyForm.dailyExpense,
+          less: emptyForm.dailyLess,
+          short: emptyForm.dailyShort,
+        });
+
+        if (!options?.silent) {
+          showNotification(options?.toastMessage || 'নতুন দৈনিক হিসাব খাতা খোলা হয়েছে।', 'info');
+        }
+      } finally {
+        setIsSavingStage(null);
+      }
+    },
+    [availableRoutes, availableSRs, todayDateStr, db, computeSnapshot, clearTransientDraftStorage]
+  );
+
+  const resetDailyFormRef = useRef(resetDailyForm);
+  resetDailyFormRef.current = resetDailyForm;
+
+  // Reset form cleanly if active user switches
+  const prevUserIdRef = useRef<string>(currentUser.id);
+  useEffect(() => {
+    if (prevUserIdRef.current !== currentUser.id) {
+      prevUserIdRef.current = currentUser.id;
+      resetDailyFormRef.current({ silent: true });
+    }
+  }, [currentUser.id]);
+
+  // Load ONLY when explicitly opened via initialSheetId (Dashboard, History, Reports).
+  // Never silently auto-load an existing completed sheet on sidebar entry.
   useEffect(() => {
     if (initialSheetId) {
       const sheet = (db.dailySheets || []).find((s) => s.id === initialSheetId);
@@ -1342,132 +1567,80 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
       if (onClearInitialSheetId) {
         onClearInitialSheetId();
       }
-    } else if (selectedDate && selectedRoute) {
-      const existing = findExistingCombinationSheet(selectedDate, selectedRoute, selectedSR, selectedDSR);
-      if (existing) {
-        loadSheetIntoForm(existing);
-      } else {
-        const storedLocks = getPersistedLockState(selectedDate, selectedRoute, selectedSR);
-        if (storedLocks.isSalesTableLocked !== undefined) {
-          setIsSalesTableLocked(Boolean(storedLocks.isSalesTableLocked));
-        }
-        if (storedLocks.isDamageTableLocked !== undefined) {
-          setIsDamageTableLocked(Boolean(storedLocks.isDamageTableLocked));
-        }
-      }
+    } else {
+      clearTransientDraftStorage();
     }
   }, [initialSheetId]);
 
   // Duplicate Prevention & Existing Record Matching:
-  // "A Date + Route + SR + DSR combination should have only ONE Daily হিসাব record.
-  // Do not allow creating a duplicate entry for the same combination on the same date; instead open the existing one."
-  const findExistingCombinationSheet = (date: string, route: string, sr: string, dsr: string) => {
-    const matchedDsr = (db.deliveryRepresentatives || []).find((d) => d.name === dsr);
-    return (db.dailySheets || []).find(
-      (s) =>
-        s.date === date &&
-        s.routeOrVan?.trim() === route.trim() &&
-        s.srName?.trim() === sr.trim() &&
-        (s.dsrName?.trim() === dsr.trim() || Boolean(matchedDsr && s.dsrId && s.dsrId === matchedDsr.id))
-    );
-  };
-
-  // When Route, Date, SR, or DSR changes by user selection, check if an existing record exists
-  const executeHeaderFieldChange = (
-    field: 'route' | 'date' | 'sr' | 'dsr',
-    newVal: string
-  ) => {
-    const newRoute = field === 'route' ? newVal : selectedRoute;
-    const newDate = field === 'date' ? newVal : selectedDate;
-    const newSR = field === 'sr' ? newVal : selectedSR;
-    const newDSR = field === 'dsr' ? newVal : selectedDSR;
-
-    if (field === 'route') setSelectedRoute(newVal);
-    if (field === 'date') setSelectedDate(newVal);
-    if (field === 'sr') setSelectedSR(newVal);
-    if (field === 'dsr') setSelectedDSR(newVal);
-
-    // Look for matching sheet
-    const existing = findExistingCombinationSheet(newDate, newRoute, newSR, newDSR);
-    if (existing) {
-      // Reopen existing record!
-      loadSheetIntoForm(existing);
-      const stLabel = existing.status === 'completed' || existing.status === 'confirmed' ? 'সম্পন্ন' : 'চলমান';
-      showNotification(
-        `এই তারিখ ও রুটের বিদ্যমান হিসাব লোড করা হয়েছে [অবস্থা: ${stLabel}]। ডুপ্লিকেট এন্ট্রি প্রতিরোধ করা হয়েছে।`,
-        'info'
+  // "A Date + Route + SR + DSR combination should have only ONE Daily হিসাব record."
+  const findExistingCombinationSheet = useCallback(
+    (date: string, route: string, sr: string, dsr: string) => {
+      const matchedDsr = (db.deliveryRepresentatives || []).find((d) => d.name === dsr);
+      return (db.dailySheets || []).find(
+        (s) =>
+          s.date === date &&
+          (s.routeOrVan || '').trim() === (route || '').trim() &&
+          (s.srName || '').trim() === (sr || '').trim() &&
+          ((s.dsrName || '').trim() === (dsr || '').trim() ||
+            Boolean(matchedDsr && s.dsrId && s.dsrId === matchedDsr.id))
       );
-    } else {
-      // Fresh new combination
-      const storedLocks = getPersistedLockState(newDate, newRoute, newSR);
-      setCurrentSheetId(null);
-      setCurrentSheetStatus('pending');
-      setIsLockedForEdit(false);
-      setIsSalesTableLocked(storedLocks.isSalesTableLocked !== undefined ? Boolean(storedLocks.isSalesTableLocked) : false);
-      setIsDamageTableLocked(storedLocks.isDamageTableLocked !== undefined ? Boolean(storedLocks.isDamageTableLocked) : false);
-      setRows([createEmptyRow()]);
-      setDamageRows([createEmptyDamageRow()]);
-      setTodayDueRows(syncDueNumberSuggestions([createEmptyDueRow()], db));
-      setDueCollectionRows([createEmptyDueRow()]);
-      setDailyExpense(0);
-      setDailyLess(0);
-      setDailyShort(0);
-      setLastSavedSheet(null);
-      lastSavedSnapshotRef.current = computeSnapshot({
-        route: newRoute,
-        date: newDate,
-        sr: newSR,
-        dsr: newDSR,
-        rows: [createEmptyRow()],
-        damageRows: [createEmptyDamageRow()],
-        todayDueRows: [createEmptyDueRow()],
-        dueCollectionRows: [createEmptyDueRow()],
-        cashDenominations: { 1000: '', 500: '', 200: '', 100: '', 50: '', 20: '', 10: '', 5: '', other: '' },
-        expense: 0,
-        less: 0,
-        short: 0,
-      });
+    },
+    [db.dailySheets, db.deliveryRepresentatives]
+  );
+
+  // Detect if current new-form header matches an already saved record (without auto-loading it)
+  const matchingCombinationSheet = useMemo(() => {
+    if (currentSheetId) return null;
+    if (!selectedDate || !selectedRoute) return null;
+    return findExistingCombinationSheet(selectedDate, selectedRoute, selectedSR, selectedDSR) || null;
+  }, [currentSheetId, selectedDate, selectedRoute, selectedSR, selectedDSR, findExistingCombinationSheet]);
+
+  const handlePickAnotherRouteOrDsr = () => {
+    setHighlightHeaderSelectors(true);
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
     }
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightHeaderSelectors(false);
+    }, 3000);
+    if (routeSelectRef.current) {
+      routeSelectRef.current.focus();
+    } else if (dsrSelectRef.current) {
+      dsrSelectRef.current.focus();
+    }
+    showNotification('নতুন হিসাবের জন্য উপর থেকে অন্য রুট বা ডিএসআর বেছে নিন।', 'info', 3000);
   };
 
+  // When Route, Date, SR, or DSR changes by user selection
   const handleHeaderFieldChange = (
     field: 'route' | 'date' | 'sr' | 'dsr',
     newVal: string
   ) => {
-    confirmNavigation(() => {
-      executeHeaderFieldChange(field, newVal);
-    });
+    setHighlightHeaderSelectors(false);
+    if (currentSheetId) {
+      // Currently viewing a saved sheet — protect unsaved edits before switching to a fresh form with new header
+      confirmNavigation(() => {
+        const nextHeader: EmptyDailyFormDefaults = {
+          route: field === 'route' ? newVal : selectedRoute,
+          date: field === 'date' ? newVal : selectedDate,
+          sr: field === 'sr' ? newVal : selectedSR,
+          dsr: field === 'dsr' ? newVal : selectedDSR,
+        };
+        resetDailyForm({ header: nextHeader, silent: true });
+      });
+    } else {
+      // Currently on a new unsaved form: update header field in place without wiping rows or auto-loading
+      if (field === 'route') setSelectedRoute(newVal);
+      if (field === 'date') setSelectedDate(newVal);
+      if (field === 'sr') setSelectedSR(newVal);
+      if (field === 'dsr') setSelectedDSR(newVal);
+    }
   };
 
   // Start a fresh new sheet (reset)
   const handleStartNewSheet = () => {
-    setCurrentSheetId(null);
-    setCurrentSheetStatus('pending');
-    setIsLockedForEdit(false);
-    setIsSalesTableLocked(false);
-    setIsDamageTableLocked(false);
-    setSelectedSalesRowId(null);
-    setSelectedDamageRowId(null);
-    setRows([createEmptyRow()]);
-    setDamageRows([createEmptyDamageRow()]);
-    setTodayDueRows(syncDueNumberSuggestions([createEmptyDueRow()], db));
-    setDueCollectionRows([createEmptyDueRow()]);
-    setCashDenominations({ 1000: '', 500: '', 200: '', 100: '', 50: '', 20: '', 10: '', 5: '', other: '' });
-    setDailyExpense(0);
-    setDailyLess(0);
-    setDailyShort(0);
-    setLastSavedSheet(null);
-    lastSavedSnapshotRef.current = computeSnapshot({
-      rows: [createEmptyRow()],
-      damageRows: [createEmptyDamageRow()],
-      todayDueRows: [createEmptyDueRow()],
-      dueCollectionRows: [createEmptyDueRow()],
-      cashDenominations: { 1000: '', 500: '', 200: '', 100: '', 50: '', 20: '', 10: '', 5: '', other: '' },
-      expense: 0,
-      less: 0,
-      short: 0,
-    });
-    showNotification('নতুন দৈনিক হিসাব খাতা খোলা হয়েছে।', 'info');
+    resetDailyForm();
   };
 
   // Dynamic Due Table Handlers
@@ -2310,6 +2483,20 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
       return false;
     }
 
+    if (!currentSheetId) {
+      const existingDup = findExistingCombinationSheet(selectedDate, selectedRoute, selectedSR, selectedDSR);
+      if (existingDup) {
+        const stLabel =
+          existingDup.status === 'completed' || existingDup.status === 'confirmed' ? 'সম্পন্ন' : 'চলমান';
+        showNotification(
+          `এই তারিখে এই রুট/এসআর/ডিএসআরের হিসাব আছে (অবস্থা: ${stLabel})। বিদ্যমান হিসাবটি খুলুন অথবা অন্য রুট/ডিএসআর বেছে নিন।`,
+          'error',
+          4500
+        );
+        return false;
+      }
+    }
+
     const filledRows = computedRows.filter(
       (r) => r.productName.trim() && (Number(r.quantityOut) > 0 || Number(r.rate) > 0)
     );
@@ -2541,26 +2728,33 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
 
       const saved = saveDailySheet(sheetDataToSave, shouldUpdateStock);
 
+      // Persist table locks strictly under saved record ID
+      setPersistedLockState(saved.id, {
+        isSalesTableLocked,
+        isDamageTableLocked,
+      });
+
       setCurrentSheetId(saved.id);
       setCurrentSheetStatus(sheetStatus);
       setLastSavedSheet(saved);
-      if (saved.todayDueEntries && saved.todayDueEntries.length > 0) {
-        setTodayDueRows(
-          saved.todayDueEntries.map((e) => ({
-            id: e.id,
-            dueId: e.dueId || e.id,
-            dueNo: e.dueNo,
-            customerId: e.customerId,
-            customerName: e.customerName,
-            shopName: e.shopName,
-            description: e.description,
-            amount: e.amount,
-            isSavedToLedger: e.isSavedToLedger ?? true,
-            ledgerId: e.ledgerId,
-            isManualDueNo: true,
-          }))
-        );
-      }
+
+      const nextTodayDueRows: DueItemRow[] =
+        saved.todayDueEntries && saved.todayDueEntries.length > 0
+          ? saved.todayDueEntries.map((e) => ({
+              id: e.id,
+              dueId: e.dueId || e.id,
+              dueNo: e.dueNo,
+              customerId: e.customerId,
+              customerName: e.customerName,
+              shopName: e.shopName,
+              description: e.description,
+              amount: e.amount,
+              isSavedToLedger: e.isSavedToLedger ?? true,
+              ledgerId: e.ledgerId,
+              isManualDueNo: true,
+            }))
+          : syncedTodayDueRows;
+      setTodayDueRows(nextTodayDueRows);
       setDueNumberErrors({});
 
       if (stage === 'morning') {
@@ -2573,12 +2767,19 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
         // Completed
         setIsLockedForEdit(true);
         showNotification(
-          `✅ চূড়ান্ত হিসাব সেভ হয়েছে — দৈনিক হিসাব সফলভাবে সম্পন্ন ও স্টক আপডেট করা হয়েছে!`,
+          `✅ হিসাব সম্পন্ন হয়েছে — চূড়ান্ত হিসাব সফলভাবে সেভ ও স্টক আপডেট করা হয়েছে!`,
           'success',
-          3000
+          3500
         );
       }
-      lastSavedSnapshotRef.current = computeSnapshot();
+      // Compute snapshot with explicit post-save values so React batching never leaves stale dirty diff
+      lastSavedSnapshotRef.current = computeSnapshot({
+        route: saved.routeOrVan || selectedRoute,
+        date: saved.date || selectedDate,
+        sr: saved.srName || selectedSR,
+        dsr: saved.dsrName || selectedDSR,
+        todayDueRows: nextTodayDueRows,
+      });
       return true;
     } catch (err: any) {
       showNotification(`❌ সেভ হয়নি, আবার চেষ্টা করুন: ${err.message || 'অজানা ত্রুটি'}`, 'error', 4000);
@@ -2915,10 +3116,13 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
 
     try {
       deleteDailySheet(targetId);
+      try {
+        localStorage.removeItem(getSheetLockStorageKey(targetId));
+      } catch {}
 
       // If the currently loaded sheet in the editor is this deleted sheet, reset to fresh sheet
       if (currentSheetId === targetId) {
-        handleStartNewSheet();
+        resetDailyForm({ silent: true });
       }
 
       showNotification(
@@ -3124,7 +3328,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                   className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>+ নতুন হিসাব শুরু করুন</span>
+                  <span>নতুন হিসাব শুরু করুন</span>
                 </button>
               )}
             </div>
@@ -3137,10 +3341,15 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                   <span>১. Route (রুট নির্বাচন)</span>
                 </label>
                 <select
+                  ref={routeSelectRef}
                   value={selectedRoute}
                   onChange={(e) => handleHeaderFieldChange('route', e.target.value)}
                   disabled={isLockedForEdit}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-900 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                  className={`w-full rounded-lg border bg-white px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-900 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 transition-all ${
+                    highlightHeaderSelectors
+                      ? 'border-amber-500 ring-2 ring-amber-400'
+                      : 'border-slate-300'
+                  }`}
                 >
                   {availableRoutes.length === 0 && (
                     <option value="">-- কোনো রুট যোগ করা নেই --</option>
@@ -3151,7 +3360,6 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                     </option>
                   ))}
                 </select>
-
               </div>
 
               {/* 2. Date */}
@@ -3204,10 +3412,15 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                   <span>৪. DSR Name (ডেলিভারি প্রতিনিধি)</span>
                 </label>
                 <select
+                  ref={dsrSelectRef}
                   value={selectedDSR}
                   onChange={(e) => handleHeaderFieldChange('dsr', e.target.value)}
                   disabled={isLockedForEdit}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-900 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                  className={`w-full rounded-lg border bg-white px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-900 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 transition-all ${
+                    highlightHeaderSelectors
+                      ? 'border-amber-500 ring-2 ring-amber-400'
+                      : 'border-slate-300'
+                  }`}
                 >
                   {availableDSRs.length === 0 && (
                     <option value="">-- কোনো DSR নেই (SR পেজে যোগ করুন) --</option>
@@ -3221,23 +3434,75 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
               </div>
             </div>
 
-            {/* Lock status banner for finalized records */}
-            {isLockedForEdit && (
-              <div className="mt-4 p-3 bg-slate-100 border border-slate-200 rounded-xl flex items-center justify-between flex-wrap gap-2">
-                <div className="flex items-center gap-2 text-slate-700 text-xs font-bold">
-                  <Lock className="h-4 w-4 text-slate-600" />
+            {/* Duplicate combination notice banner (never silently auto-loads; gives explicit choice) */}
+            {!currentSheetId && matchingCombinationSheet && (
+              <div className="mt-4 p-3.5 bg-amber-50 border border-amber-300 rounded-xl flex items-center justify-between flex-wrap gap-3">
+                <div className="flex items-center gap-2 text-amber-900 text-xs sm:text-sm font-bold">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
                   <span>
-                    এই হিসাবটি চূড়ান্তভাবে সম্পন্ন করা হয়েছে। ভুল এড়াতে এটি সংরক্ষিত ও লক অবস্থায় আছে।
+                    এই তারিখে এই রুট/এসআর/ডিএসআরের হিসাব আছে (অবস্থা:{' '}
+                    {matchingCombinationSheet.status === 'completed' || matchingCombinationSheet.status === 'confirmed'
+                      ? 'সম্পন্ন'
+                      : 'চলমান'}
+                    )
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowUnlockModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors cursor-pointer"
-                >
-                  <Unlock className="h-3.5 w-3.5" />
-                  <span>হিসাব আনলক করে এডিট করুন</span>
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => confirmNavigation(() => loadSheetIntoForm(matchingCombinationSheet))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>খুলুন</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePickAnotherRouteOrDsr}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <MapPin className="h-3.5 w-3.5 text-amber-700" />
+                    <span>অন্য রুট/ডিএসআর বেছে নিন</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Completed / Locked status banner for finalized records */}
+            {isLockedForEdit && (
+              <div className="mt-4 p-3.5 bg-emerald-50 border border-emerald-300 rounded-xl flex items-center justify-between flex-wrap gap-3 shadow-2xs">
+                <div className="flex items-center gap-2 text-emerald-900 text-xs sm:text-sm font-bold">
+                  <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+                  <span>
+                    ✅ হিসাব সম্পন্ন হয়েছে — এই হিসাবটি চূড়ান্তভাবে সংরক্ষিত ও লক অবস্থায় আছে।
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenPrintPreview()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-white hover:bg-sky-50 text-sky-800 border border-sky-300 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Eye className="h-3.5 w-3.5 text-sky-600" />
+                    <span>প্রিন্ট প্রিভিউ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => resetDailyForm()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors cursor-pointer shadow-2xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>নতুন হিসাব শুরু করুন</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowUnlockModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Unlock className="h-3.5 w-3.5" />
+                    <span>এডিট করুন</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>

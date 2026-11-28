@@ -392,6 +392,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const rawLogout = () => {
+    unsavedGuardRef.current = null;
+    pendingNavActionRef.current = null;
+    setIsUnsavedChangesModalOpen(false);
     setIsLoggedIn(false);
     try {
       sessionStorage.setItem('mm_traders_session_active', 'false');

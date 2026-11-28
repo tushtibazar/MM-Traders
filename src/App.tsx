@@ -51,8 +51,8 @@ function MainLayout() {
   const handleNavigateTab = (tab: TabType) => {
     if (tab === currentTab) return;
     confirmNavigation(() => {
-      if (tab !== 'ledger') {
-        // keep ledger customer if switched back, or null if navigating away
+      if (tab !== 'daily-sale') {
+        setSelectedDailySheetId(null);
       }
       setCurrentTab(tab);
     });
@@ -83,6 +83,12 @@ function MainLayout() {
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
   const [ledgerCustomer, setLedgerCustomer] = useState<Customer | null>(null);
   const [selectedDailySheetId, setSelectedDailySheetId] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!isLoggedIn) {
+      setSelectedDailySheetId(null);
+    }
+  }, [isLoggedIn]);
 
   // When clicking customer to open ledger
   const handleOpenLedger = (cust: Customer) => {
@@ -237,8 +243,10 @@ function MainLayout() {
             {currentTab === 'product-sales-analysis' && (
               <ProductSalesAnalysisModule
                 onOpenDailySheet={(sheetId) => {
-                  setSelectedDailySheetId(sheetId);
-                  setCurrentTab('daily-sale');
+                  confirmNavigation(() => {
+                    setSelectedDailySheetId(sheetId);
+                    setCurrentTab('daily-sale');
+                  });
                 }}
               />
             )}
