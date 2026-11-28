@@ -59,6 +59,11 @@ import {
   normalizeWhatsAppGroupLink,
   maskWhatsAppGroupLink,
 } from '../../utils/shareUtils';
+import {
+  DEFAULT_PRINT_MARGINS,
+  MIN_PRINT_MARGIN_MM,
+  resolvePrintMargins,
+} from '../../utils/duePrintUtils';
 import { RecipientDesignation, RecipientType, SavedRecipient, WeekStartDay } from '../../types';
 
 export const SettingsModule: React.FC = () => {
@@ -101,6 +106,11 @@ export const SettingsModule: React.FC = () => {
   const [weekStartDay, setWeekStartDay] = useState<WeekStartDay>(
     db.settings.weekStartDay || 'saturday'
   );
+  const initialMargins = resolvePrintMargins(db.settings.printMargins);
+  const [marginTop, setMarginTop] = useState<string>(String(initialMargins.top));
+  const [marginRight, setMarginRight] = useState<string>(String(initialMargins.right));
+  const [marginBottom, setMarginBottom] = useState<string>(String(initialMargins.bottom));
+  const [marginLeft, setMarginLeft] = useState<string>(String(initialMargins.left));
   const [dueCounterWarning, setDueCounterWarning] = useState<string>('');
   const [saveMsg, setSaveMsg] = useState('');
 
@@ -173,9 +183,25 @@ export const SettingsModule: React.FC = () => {
       : DEFAULT_ROUTES;
   }, [db.settings.customRoutes]);
 
+  const parseMarginInput = (val: string, fallback: number) => {
+    const cleaned = toEnglishDigits(val).replace(/[^0-9.]/g, '');
+    const parsed = parseFloat(cleaned);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
     const parsedCounter = parseInt(toEnglishDigits(nextDueNumberCounter), 10) || 1;
+    const resolvedMargins = resolvePrintMargins({
+      top: parseMarginInput(marginTop, DEFAULT_PRINT_MARGINS.top),
+      right: parseMarginInput(marginRight, DEFAULT_PRINT_MARGINS.right),
+      bottom: parseMarginInput(marginBottom, DEFAULT_PRINT_MARGINS.bottom),
+      left: parseMarginInput(marginLeft, DEFAULT_PRINT_MARGINS.left),
+    });
+    setMarginTop(String(resolvedMargins.top));
+    setMarginRight(String(resolvedMargins.right));
+    setMarginBottom(String(resolvedMargins.bottom));
+    setMarginLeft(String(resolvedMargins.left));
     updateSettings({
       ...db.settings,
       businessName,
@@ -191,6 +217,7 @@ export const SettingsModule: React.FC = () => {
         dueListMessageTemplate.trim() || DEFAULT_DUE_LIST_MESSAGE_TEMPLATE,
       includeShopInDueMessage,
       weekStartDay,
+      printMargins: resolvedMargins,
     });
     setSaveMsg('সেটিংস সফলভাবে সংরক্ষিত হয়েছে!');
     setTimeout(() => setSaveMsg(''), 3500);
@@ -580,6 +607,88 @@ export const SettingsModule: React.FC = () => {
                 ))}
               </div>
             </div>
+          </div>
+
+          {/* Print Margins Setting ("প্রিন্ট মার্জিন") */}
+          <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <div>
+                <label className="font-bold text-slate-900 block">
+                  প্রিন্ট মার্জিন (A4 পোর্ট্রেট — মিমি)
+                </label>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  বাকি পেজের প্রিন্ট রিপোর্টের চারপাশের ফাঁকা জায়গা (ডিফল্ট ১৫ মিমি, সর্বনিম্ন {MIN_PRINT_MARGIN_MM} মিমি)।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMarginTop(String(DEFAULT_PRINT_MARGINS.top));
+                  setMarginRight(String(DEFAULT_PRINT_MARGINS.right));
+                  setMarginBottom(String(DEFAULT_PRINT_MARGINS.bottom));
+                  setMarginLeft(String(DEFAULT_PRINT_MARGINS.left));
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-100 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer self-start sm:self-auto"
+                title="১৫ মিমি ডিফল্ট মার্জিনে ফিরে যান"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>ডিফল্টে ফিরুন</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {(
+                [
+                  { label: 'উপরে (mm)', val: marginTop, setVal: setMarginTop },
+                  { label: 'ডানে (mm)', val: marginRight, setVal: setMarginRight },
+                  { label: 'নিচে (mm)', val: marginBottom, setVal: setMarginBottom },
+                  { label: 'বামে (mm)', val: marginLeft, setVal: setMarginLeft },
+                ] as const
+              ).map((field) => (
+                <div key={field.label}>
+                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {field.label}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={field.val}
+                    onChange={(e) => {
+                      const clean = toEnglishDigits(e.target.value).replace(/[^0-9.]/g, '');
+                      field.setVal(clean);
+                    }}
+                    onBlur={() => {
+                      const num = parseMarginInput(field.val, DEFAULT_PRINT_MARGINS.top);
+                      const clamped = Math.max(MIN_PRINT_MARGIN_MM, Math.min(40, Math.round(num * 10) / 10));
+                      field.setVal(String(clamped));
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-bold text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] text-slate-500 font-mono">
+              কার্যকর ছাপার এলাকা:{' '}
+              {Math.max(
+                100,
+                Math.round(
+                  (210 -
+                    Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(marginLeft, 15)) -
+                    Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(marginRight, 15))) *
+                    10
+                ) / 10
+              )}{' '}
+              ×{' '}
+              {Math.max(
+                150,
+                Math.round(
+                  (296 -
+                    Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(marginTop, 15)) -
+                    Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(marginBottom, 15))) *
+                    10
+                ) / 10
+              )}{' '}
+              mm
+            </p>
           </div>
 
           {/* Section: বাকির মেসেজ টেমপ্লেট (Due Message Template) */}

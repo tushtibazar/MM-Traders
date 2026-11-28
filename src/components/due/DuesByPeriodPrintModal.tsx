@@ -1,8 +1,15 @@
-import React from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
+import { Ruler, FileText } from 'lucide-react';
 import { UniversalPrintPreviewModal } from '../modals/UniversalPrintPreviewModal';
 import { BusinessSettings } from '../../types';
 import { formatDate, toBengaliDigits } from '../../utils/dateUtils';
 import { DuesByPeriodResult } from '../../utils/duePeriodUtils';
+import {
+  buildDuePrintPageCss,
+  DUE_PRINT_DIALOG_TIP,
+  resolvePrintMargins,
+} from '../../utils/duePrintUtils';
+import { MarginTestPrintPage } from './MarginTestPrintPage';
 
 interface DuesByPeriodPrintModalProps {
   isOpen: boolean;
@@ -33,6 +40,23 @@ export const DuesByPeriodPrintModal: React.FC<DuesByPeriodPrintModalProps> = ({
   todayDateStr,
   includeCustomRowInPrint = false,
 }) => {
+  const [isMarginTestMode, setIsMarginTestMode] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setIsMarginTestMode(false);
+    }
+  }, [isOpen]);
+
+  const margins = useMemo(
+    () => resolvePrintMargins(settings.printMargins),
+    [settings.printMargins]
+  );
+  const printPageCss = useMemo(
+    () => buildDuePrintPageCss(margins, 'due-shared-a4-page'),
+    [margins]
+  );
+
   const businessName = settings.businessName || 'MM TRADERS';
   const subtitle = settings.subtitle || 'ডিস্ট্রিবিউটর ও পাইকারি বিক্রেতা';
   const { periods, monthlyRows, monthlyTotals, reconciliation } = summary;
@@ -60,71 +84,50 @@ export const DuesByPeriodPrintModal: React.FC<DuesByPeriodPrintModalProps> = ({
       title="সময় অনুযায়ী বাকি — প্রিন্ট প্রিভিউ (A4)"
       subtitle={`সকল সময়ের বকেয়া: ${currency} ${(allTimeRow?.remainingAmount || 0).toLocaleString()} • ১ পাতা`}
       fileNamePrefix={`Dues_By_Period_${todayDateStr}`}
+      toolbarNotice={
+        <span>
+          {DUE_PRINT_DIALOG_TIP} (বর্তমান মার্জিন: উপরে {toBengaliDigits(margins.top)} / ডানে {toBengaliDigits(margins.right)} / নিচে {toBengaliDigits(margins.bottom)} / বামে {toBengaliDigits(margins.left)} মিমি)
+        </span>
+      }
+      headerActions={
+        <button
+          type="button"
+          onClick={() => setIsMarginTestMode((prev) => !prev)}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold border transition-colors cursor-pointer ${
+            isMarginTestMode
+              ? 'bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400'
+              : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-600'
+          }`}
+          title="কাগজের চারপাশের ফাঁকা মার্জিন পরীক্ষা করতে ১ পাতার টেস্ট প্রিন্ট দেখুন"
+        >
+          {isMarginTestMode ? (
+            <>
+              <FileText className="h-4 w-4" />
+              <span>রিপোর্টে ফিরুন</span>
+            </>
+          ) : (
+            <>
+              <Ruler className="h-4 w-4 text-amber-400" />
+              <span>মার্জিন পরীক্ষা</span>
+            </>
+          )}
+        </button>
+      }
     >
-      <style>{`
-        @page {
-          size: A4 portrait;
-          margin: 12mm 10mm 14mm 10mm;
-        }
-        @media print {
-          html, body {
-            margin: 0 !important;
-            padding: 0 !important;
-            background: #ffffff !important;
-            overflow: visible !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          .print-modal-overlay,
-          .print-preview-scroll {
-            padding: 0 !important;
-            margin: 0 !important;
-            background: transparent !important;
-            position: static !important;
-            overflow: visible !important;
-            display: block !important;
-          }
-          .printable-area {
-            padding: 0 !important;
-            margin: 0 !important;
-            width: 100% !important;
-            display: block !important;
-          }
-          .printable-a4-page.period-a4-page {
-            width: 100% !important;
-            max-width: 100% !important;
-            height: 271mm !important;
-            min-height: 271mm !important;
-            max-height: 271mm !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            box-sizing: border-box !important;
-            overflow: hidden !important;
-            page-break-after: auto !important;
-            break-after: auto !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
-            background: #ffffff !important;
-            box-shadow: none !important;
-            border: none !important;
-            display: flex !important;
-            flex-direction: column !important;
-            justify-content: space-between !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-        }
-      `}</style>
+      <style>{printPageCss}</style>
 
+      {isMarginTestMode ? (
+        <MarginTestPrintPage margins={margins} businessName={businessName} />
+      ) : (
       <div
-        className="printable-a4-page period-a4-page bg-white text-slate-900 shadow-xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between"
+        className="printable-a4-page due-shared-a4-page bg-white text-slate-900 shadow-xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between"
         style={{
           width: '210mm',
           maxWidth: '100%',
-          height: '297mm',
-          minHeight: '297mm',
-          maxHeight: '297mm',
-          padding: '12mm 10mm 14mm 10mm',
+          height: '296mm',
+          minHeight: '296mm',
+          maxHeight: '296mm',
+          padding: `${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm`,
           margin: '0 auto',
           boxSizing: 'border-box',
           overflow: 'hidden',
@@ -346,6 +349,7 @@ export const DuesByPeriodPrintModal: React.FC<DuesByPeriodPrintModalProps> = ({
           </span>
         </div>
       </div>
+      )}
     </UniversalPrintPreviewModal>
   );
 };

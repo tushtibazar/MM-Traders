@@ -266,6 +266,13 @@ export interface BusinessPositionSettings {
 
 export type WeekStartDay = 'saturday' | 'sunday' | 'monday';
 
+export interface PrintMargins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
 export interface BusinessSettings {
   businessName: string;
   subtitle: string;
@@ -287,6 +294,7 @@ export interface BusinessSettings {
   dueListMessageTemplate?: string; // Customizable template for sharing all dues list
   includeShopInDueMessage?: boolean; // When true, includes shop/area in {নাম} in share due message (default false)
   weekStartDay?: WeekStartDay; // Default 'saturday' for "এই সপ্তাহ" period start
+  printMargins?: PrintMargins; // Customizable A4 print margins in mm (default 15mm all sides, min 8mm)
 }
 
 export interface DailyAccountItem {

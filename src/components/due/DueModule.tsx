@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Wallet,
   Search,
@@ -27,6 +27,7 @@ import {
   X,
   Edit,
   Share2,
+  Hash,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { DEFAULT_ROUTES } from '../../services/storage';
@@ -45,6 +46,11 @@ import {
   getCustomerDueNumbersInfo,
   compareCustomersByLastDueNumber,
   getMostRecentSavedDue,
+  formatShortDueNumber,
+  formatCustomerFullDisplayName,
+  buildDueNumberSearchIndex,
+  searchDueNumberIndex,
+  DueNumberIndexEntry,
 } from '../../utils/dueUtils';
 import { formatMessageDateTime } from '../../utils/shareUtils';
 import { generateDueReportPDF } from '../../services/pdfGenerator';
@@ -118,6 +124,9 @@ export const DueModule: React.FC<DueModuleProps> = ({
   const [addDueSuccessMsg, setAddDueSuccessMsg] = useState<string>('');
   const [addDueErrorMsg, setAddDueErrorMsg] = useState<string>('');
   const [showCustomerSuggestions, setShowCustomerSuggestions] = useState<boolean>(false);
+  const [addDueFoundFromDueNo, setAddDueFoundFromDueNo] = useState<string | null>(null);
+  const [addDueHighlightIndex, setAddDueHighlightIndex] = useState<number>(0);
+  const addDueOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   // Due Number Edit Modal State for Due Vouchers (No PIN needed)
   const [voucherToEditDueNo, setVoucherToEditDueNo] = useState<CustomerLedgerEntry | null>(null);
@@ -894,23 +903,61 @@ export const DueModule: React.FC<DueModuleProps> = ({
   // -------------------------------------------------------------
   // MANUAL DUE ENTRY ("+ বাকি এন্ট্রি") LOGIC & HANDLERS
   // -------------------------------------------------------------
+  const dueNumberSearchIndex = useMemo(() => buildDueNumberSearchIndex(db), [db]);
+
   const addDueCustomerSuggestions = useMemo(() => {
     const q = addDueCustomerName.trim().toLowerCase();
+    const qEng = toEnglishDigits(q);
     if (!q || addDueSelectedCustomer) return [];
     return db.customers
       .filter((c) => {
+        const phoneLower = (c.phone || '').toLowerCase();
+        const phoneEng = toEnglishDigits(phoneLower);
         return (
           c.name.toLowerCase().includes(q) ||
           c.shopName.toLowerCase().includes(q) ||
-          (c.phone && c.phone.includes(q))
+          (c.address && c.address.toLowerCase().includes(q)) ||
+          (c.phone && (phoneLower.includes(q) || (qEng && phoneEng.includes(qEng))))
         );
       })
       .slice(0, 6);
   }, [db.customers, addDueCustomerName, addDueSelectedCustomer]);
 
-  const handleSelectCustomerSuggestion = (cust: Customer) => {
+  const addDueDueNumberSuggestions = useMemo(() => {
+    if (!addDueCustomerName.trim() || addDueSelectedCustomer) return [];
+    return searchDueNumberIndex(dueNumberSearchIndex, addDueCustomerName, 8);
+  }, [dueNumberSearchIndex, addDueCustomerName, addDueSelectedCustomer]);
+
+  const addDueNavigableSuggestions = useMemo(() => {
+    const items: Array<
+      | { kind: 'customer'; customer: Customer }
+      | { kind: 'due'; entry: DueNumberIndexEntry }
+    > = [];
+    for (const c of addDueCustomerSuggestions) {
+      items.push({ kind: 'customer', customer: c });
+    }
+    for (const entry of addDueDueNumberSuggestions) {
+      items.push({ kind: 'due', entry });
+    }
+    return items;
+  }, [addDueCustomerSuggestions, addDueDueNumberSuggestions]);
+
+  useEffect(() => {
+    setAddDueHighlightIndex(0);
+  }, [addDueCustomerName]);
+
+  useEffect(() => {
+    if (!showCustomerSuggestions || addDueNavigableSuggestions.length === 0) return;
+    const el = addDueOptionRefs.current[addDueHighlightIndex];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [addDueHighlightIndex, showCustomerSuggestions, addDueNavigableSuggestions.length]);
+
+  const handleSelectCustomerSuggestion = (cust: Customer, foundDueNo?: string) => {
     setAddDueSelectedCustomer(cust);
     setAddDueCustomerName(cust.shopName || cust.name);
+    setAddDueFoundFromDueNo(foundDueNo || null);
     setShowCustomerSuggestions(false);
     setAddDueErrorMsg('');
     // Auto-detect route if customer has one
@@ -923,6 +970,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
 
   const handleClearSelectedCustomer = () => {
     setAddDueSelectedCustomer(null);
+    setAddDueFoundFromDueNo(null);
     setAddDueCustomerName('');
     setAddDuePhone('');
     setAddDueRoute('');
@@ -1009,6 +1057,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
       // Reset form
       setAddDueCustomerName('');
       setAddDueSelectedCustomer(null);
+      setAddDueFoundFromDueNo(null);
       setAddDuePhone('');
       setAddDueWhatsappPhone('');
       setAddDueFacebookProfile('');
@@ -3269,6 +3318,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
                   setIsAddDueModalOpen(false);
                   setAddDueErrorMsg('');
                   setAddDueSuccessMsg('');
+                  setAddDueFoundFromDueNo(null);
                 }}
                 className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
               >
@@ -3311,32 +3361,50 @@ export const DueModule: React.FC<DueModuleProps> = ({
                 </div>
 
                 {addDueSelectedCustomer ? (
-                  <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-3 flex items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <Store className="h-4 w-4 text-emerald-700 shrink-0" />
-                        <span className="font-bold text-emerald-950 text-xs font-bengali">
-                          {addDueSelectedCustomer.shopName}
-                        </span>
-                        {addDueSelectedCustomer.name !== addDueSelectedCustomer.shopName && (
-                          <span className="text-[11px] text-emerald-800">
-                            ({addDueSelectedCustomer.name})
+                  <div className="space-y-1.5">
+                    <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-3 flex items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <Store className="h-4 w-4 text-emerald-700 shrink-0" />
+                          <span className="font-bold text-emerald-950 text-xs font-bengali">
+                            {addDueSelectedCustomer.shopName}
                           </span>
-                        )}
+                          {addDueSelectedCustomer.name !== addDueSelectedCustomer.shopName && (
+                            <span className="text-[11px] text-emerald-800">
+                              ({addDueSelectedCustomer.name})
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-800">
+                          {addDueSelectedCustomer.phone && (
+                            <span>ফোন: {addDueSelectedCustomer.phone}</span>
+                          )}
+                          <span>
+                            বর্তমান বকেয়া: {currency} {addDueSelectedCustomer.currentDue.toLocaleString()}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-800">
-                        {addDueSelectedCustomer.phone && (
-                          <span>ফোন: {addDueSelectedCustomer.phone}</span>
-                        )}
-                        <span>
-                          বর্তমান বকেয়া: {currency} {addDueSelectedCustomer.currentDue.toLocaleString()}
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-200 text-emerald-900 text-[10px] font-bold">
+                        <Check className="h-3 w-3" />
+                        তালিকাভুক্ত
+                      </span>
+                    </div>
+                    {addDueFoundFromDueNo && (
+                      <div className="flex items-center">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[10.5px] font-semibold font-bengali">
+                          <Hash className="h-3 w-3 text-sky-600 shrink-0" />
+                          <span>বাকি নং {formatShortDueNumber(addDueFoundFromDueNo)} থেকে পাওয়া</span>
+                          <button
+                            type="button"
+                            onClick={() => setAddDueFoundFromDueNo(null)}
+                            className="ml-0.5 text-sky-500 hover:text-sky-900 cursor-pointer"
+                            title="হিন্ট সরান"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
                         </span>
                       </div>
-                    </div>
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-200 text-emerald-900 text-[10px] font-bold">
-                      <Check className="h-3 w-3" />
-                      তালিকাভুক্ত
-                    </span>
+                    )}
                   </div>
                 ) : (
                   <div className="relative">
@@ -3351,7 +3419,41 @@ export const DueModule: React.FC<DueModuleProps> = ({
                           setAddDueErrorMsg('');
                         }}
                         onFocus={() => setShowCustomerSuggestions(true)}
-                        placeholder="কাস্টমার বা দোকানের নাম লিখুন বা খুঁজুন..."
+                        onKeyDown={(e) => {
+                          if (!showCustomerSuggestions || addDueNavigableSuggestions.length === 0) {
+                            return;
+                          }
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setAddDueHighlightIndex(
+                              (prev) => (prev + 1) % addDueNavigableSuggestions.length
+                            );
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setAddDueHighlightIndex(
+                              (prev) =>
+                                (prev - 1 + addDueNavigableSuggestions.length) %
+                                addDueNavigableSuggestions.length
+                            );
+                          } else if (e.key === 'Enter' || e.key === 'Tab') {
+                            const selected = addDueNavigableSuggestions[addDueHighlightIndex];
+                            if (selected) {
+                              e.preventDefault();
+                              if (selected.kind === 'customer') {
+                                handleSelectCustomerSuggestion(selected.customer);
+                              } else {
+                                handleSelectCustomerSuggestion(
+                                  selected.entry.customer,
+                                  selected.entry.rawDueNo
+                                );
+                              }
+                            }
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setShowCustomerSuggestions(false);
+                          }
+                        }}
+                        placeholder="কাস্টমার, দোকানের নাম বা বাকি নং লিখুন..."
                         className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-rose-500 focus:outline-none"
                       />
                       {addDueCustomerName && (
@@ -3368,35 +3470,97 @@ export const DueModule: React.FC<DueModuleProps> = ({
                       )}
                     </div>
 
-                    {/* Autocomplete Suggestions Dropdown */}
-                    {showCustomerSuggestions && addDueCustomerSuggestions.length > 0 && (
-                      <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-xs">
-                        <div className="px-3 py-1 text-[10px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-100">
-                          বিদ্যমান কাস্টমার তালিকা থেকে নির্বাচন করুন:
-                        </div>
-                        {addDueCustomerSuggestions.map((cust) => (
-                          <button
-                            key={cust.id}
-                            type="button"
-                            onClick={() => handleSelectCustomerSuggestion(cust)}
-                            className="w-full text-left px-3 py-2 hover:bg-rose-50 flex items-center justify-between gap-2 border-b border-slate-50 last:border-0 transition-colors cursor-pointer"
-                          >
-                            <div>
-                              <span className="font-bold text-slate-900 block">
-                                {cust.shopName}
-                              </span>
-                              <span className="text-[11px] text-slate-500">
-                                {cust.name} {cust.phone ? `• ${cust.phone}` : ''}
-                              </span>
+                    {/* Grouped Autocomplete Suggestions Dropdown ("কাস্টমার" & "বাকি নং") */}
+                    {showCustomerSuggestions && addDueNavigableSuggestions.length > 0 && (
+                      <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-xs">
+                        {addDueCustomerSuggestions.length > 0 && (
+                          <div>
+                            <div className="px-3 py-1 text-[10px] font-bold text-slate-500 uppercase tracking-wider bg-slate-50 border-b border-slate-100 sticky top-0 z-10">
+                              কাস্টমার ({toBengaliDigits(addDueCustomerSuggestions.length)})
                             </div>
-                            <div className="text-right shrink-0">
-                              <span className="text-[10px] text-slate-400 block">বর্তমান বকেয়া</span>
-                              <span className="font-bold text-rose-600 text-xs">
-                                {currency} {cust.currentDue.toLocaleString()}
-                              </span>
+                            {addDueCustomerSuggestions.map((cust, idx) => {
+                              const isHighlighted = idx === addDueHighlightIndex;
+                              return (
+                                <button
+                                  key={cust.id}
+                                  ref={(el) => {
+                                    addDueOptionRefs.current[idx] = el;
+                                  }}
+                                  type="button"
+                                  onMouseEnter={() => setAddDueHighlightIndex(idx)}
+                                  onClick={() => handleSelectCustomerSuggestion(cust)}
+                                  className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 border-b border-slate-50 last:border-0 transition-colors cursor-pointer ${
+                                    isHighlighted ? 'bg-rose-50' : 'hover:bg-rose-50/60'
+                                  }`}
+                                >
+                                  <div>
+                                    <span className="font-bold text-slate-900 block">
+                                      {cust.shopName}
+                                    </span>
+                                    <span className="text-[11px] text-slate-500">
+                                      {cust.name} {cust.phone ? `• ${cust.phone}` : ''}
+                                    </span>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <span className="text-[10px] text-slate-400 block">বর্তমান বকেয়া</span>
+                                    <span className="font-bold text-rose-600 text-xs">
+                                      {currency} {cust.currentDue.toLocaleString()}
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {addDueDueNumberSuggestions.length > 0 && (
+                          <div>
+                            <div className="px-3 py-1 text-[10px] font-bold text-sky-700 uppercase tracking-wider bg-sky-50/90 border-y border-sky-100 sticky top-0 z-10">
+                              বাকি নং ({toBengaliDigits(addDueDueNumberSuggestions.length)})
                             </div>
-                          </button>
-                        ))}
+                            {addDueDueNumberSuggestions.map((entry, idx) => {
+                              const flatIdx = addDueCustomerSuggestions.length + idx;
+                              const isHighlighted = flatIdx === addDueHighlightIndex;
+                              const fullName = formatCustomerFullDisplayName(entry.customer);
+                              return (
+                                <button
+                                  key={`${entry.id}-${entry.normalizedDueNo}`}
+                                  ref={(el) => {
+                                    addDueOptionRefs.current[flatIdx] = el;
+                                  }}
+                                  type="button"
+                                  onMouseEnter={() => setAddDueHighlightIndex(flatIdx)}
+                                  onClick={() =>
+                                    handleSelectCustomerSuggestion(entry.customer, entry.rawDueNo)
+                                  }
+                                  className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 border-b border-slate-50 last:border-0 transition-colors cursor-pointer ${
+                                    isHighlighted ? 'bg-sky-50' : 'hover:bg-sky-50/60'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono font-bold text-[10px]">
+                                      #{entry.shortDueNo}
+                                    </span>
+                                    <span className="font-bold text-slate-900 truncate">
+                                      {fullName}
+                                    </span>
+                                  </div>
+                                  <div className="shrink-0 text-right">
+                                    {entry.isPaid ? (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10.5px]">
+                                        পরিশোধিত
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-mono font-bold text-[10.5px]">
+                                        এখনো বাকি {currency}{toBengaliDigits(entry.remainingAmount.toLocaleString())}
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     )}
 

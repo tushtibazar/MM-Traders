@@ -51,6 +51,8 @@ import {
   validateBatchDueNumbers,
   syncDueNumberSuggestions,
   getMostRecentSavedDue,
+  buildDueNumberSearchIndex,
+  DueNumberIndexEntry,
 } from '../../utils/dueUtils';
 import {
   isCursorAtStart,
@@ -85,6 +87,7 @@ interface DueItemRow {
   isSavedToLedger?: boolean;
   pinVerified?: boolean;
   ledgerId?: string;
+  foundFromDueNo?: string;
 }
 
 interface DailySalesModuleProps {
@@ -1476,10 +1479,20 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     });
   };
 
+  const dueNumberSearchIndex = useMemo(() => buildDueNumberSearchIndex(db), [db]);
+
   const handleUpdateTodayDueRow = (id: string, field: keyof DueItemRow, value: any) => {
     if (isLockedForEdit) return;
     setTodayDueRows((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, [field]: value } : r))
+      prev.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              [field]: value,
+              ...(field === 'description' ? { foundFromDueNo: undefined } : {}),
+            }
+          : r
+      )
     );
   };
 
@@ -1493,7 +1506,27 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
               customerId: customer.id,
               customerName: customer.name,
               shopName: customer.shopName,
-              description: customer.shopName,
+              description: customer.shopName || customer.name,
+              foundFromDueNo: undefined,
+            }
+          : r
+      )
+    );
+  };
+
+  const handleSelectDueEntryForTodayDue = (rowId: string, entry: DueNumberIndexEntry) => {
+    if (isLockedForEdit) return;
+    const customer = entry.customer;
+    setTodayDueRows((prev) =>
+      prev.map((r) =>
+        r.id === rowId
+          ? {
+              ...r,
+              customerId: customer.id,
+              customerName: customer.name,
+              shopName: customer.shopName,
+              description: customer.shopName || customer.name,
+              foundFromDueNo: entry.rawDueNo,
             }
           : r
       )
@@ -4730,11 +4763,19 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                             }}
                             value={row.description}
                             customers={db.customers}
+                            dueIndex={dueNumberSearchIndex}
                             selectedCustomer={matchedCustomer || null}
+                            foundFromDueNo={row.foundFromDueNo}
+                            onClearFoundFromDueNo={() =>
+                              handleUpdateTodayDueRow(row.id, 'foundFromDueNo', undefined)
+                            }
                             currency={currency}
                             onSelectCustomer={(c) => handleSelectCustomerForTodayDue(row.id, c)}
+                            onSelectDueNumberMatch={(entry) =>
+                              handleSelectDueEntryForTodayDue(row.id, entry)
+                            }
                             onChange={(t: string) => handleUpdateTodayDueRow(row.id, 'description', t)}
-                            placeholder="দোকান বা কাস্টমারের নাম লিখুন..."
+                            placeholder="দোকান, কাস্টমারের নাম বা বাকি নং..."
                             disabled={isLockedForEdit || row.isSavedToLedger}
                           />
                           {matchedCustomer && matchedCustomer.currentDue > 0 && (

@@ -20,6 +20,7 @@ import {
   User,
 } from '../types';
 import { DEFAULT_DUE_MESSAGE_TEMPLATE, DEFAULT_DUE_LIST_MESSAGE_TEMPLATE } from '../constants/shareTemplates';
+import { DEFAULT_PRINT_MARGINS, migrateLegacyPrintMargins } from '../utils/duePrintUtils';
 
 export const STORAGE_KEY = 'mm_traders_business_db_v2';
 export const CLEANUP_APPLIED_KEY = 'mm_traders_cleanup_applied_v3';
@@ -53,6 +54,7 @@ export const INITIAL_SETTINGS: BusinessSettings = {
   dueListMessageTemplate: DEFAULT_DUE_LIST_MESSAGE_TEMPLATE,
   includeShopInDueMessage: false,
   weekStartDay: 'saturday',
+  printMargins: { ...DEFAULT_PRINT_MARGINS },
   businessPosition: {
     stockAdjustment: 0,
     stockNote: '',
@@ -206,6 +208,7 @@ export function getBlankDatabase(preservedSettings?: BusinessSettings, ownerUser
       dueListMessageTemplate: preservedSettings?.dueListMessageTemplate || INITIAL_SETTINGS.dueListMessageTemplate,
       includeShopInDueMessage: preservedSettings?.includeShopInDueMessage ?? false,
       weekStartDay: preservedSettings?.weekStartDay || 'saturday',
+      printMargins: migrateLegacyPrintMargins(preservedSettings?.printMargins),
       businessPosition: {
         stockAdjustment: 0,
         stockNote: '',
@@ -358,6 +361,7 @@ export class StorageService {
           if (!Array.isArray(parsed.settings.customRoutes)) {
             parsed.settings.customRoutes = [];
           }
+          parsed.settings.printMargins = migrateLegacyPrintMargins(parsed.settings.printMargins);
 
           // Restore businessPosition if present in dedicated storage
           if (!parsed.settings.businessPosition) {
@@ -603,6 +607,7 @@ export function validateBackupJson(jsonStr: string): BackupValidationResult {
         nextDueNumberCounter: typeof parsed.settings?.nextDueNumberCounter === 'number' && parsed.settings.nextDueNumberCounter >= 1
           ? parsed.settings.nextDueNumberCounter
           : (currentDb.settings.nextDueNumberCounter || 1),
+        printMargins: migrateLegacyPrintMargins(parsed.settings?.printMargins),
         businessPosition: (() => {
           const bp = parsed.settings?.businessPosition || currentDb.settings.businessPosition;
           if (!bp) return bp;

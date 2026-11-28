@@ -1,12 +1,24 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Store, User, MapPin, Search } from 'lucide-react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { Store, User, MapPin, Search, Hash, X } from 'lucide-react';
 import { Customer } from '../../types';
+import {
+  DueNumberIndexEntry,
+  formatCustomerFullDisplayName,
+  formatShortDueNumber,
+  searchDueNumberIndex,
+  toEnglishDigits,
+} from '../../utils/dueUtils';
+import { toBengaliDigits } from '../../utils/dateUtils';
 
 interface CustomerAutocompleteProps {
   value: string;
   onChange: (value: string) => void;
   onSelectCustomer: (customer: Customer) => void;
   customers: Customer[];
+  dueIndex?: DueNumberIndexEntry[];
+  onSelectDueNumberMatch?: (entry: DueNumberIndexEntry) => void;
+  foundFromDueNo?: string;
+  onClearFoundFromDueNo?: () => void;
   placeholder?: string;
   disabled?: boolean;
   className?: string;
@@ -16,12 +28,20 @@ interface CustomerAutocompleteProps {
   inputRefCallback?: (el: HTMLInputElement | null) => void;
 }
 
+type NavigableSuggestion =
+  | { kind: 'customer'; customer: Customer }
+  | { kind: 'due'; entry: DueNumberIndexEntry };
+
 export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
   value,
   onChange,
   onSelectCustomer,
   customers,
-  placeholder = 'দোকানের নাম / ব্যক্তির নাম / মার্কেট...',
+  dueIndex,
+  onSelectDueNumberMatch,
+  foundFromDueNo,
+  onClearFoundFromDueNo,
+  placeholder = 'দোকানের নাম / ব্যক্তির নাম / বাকি নং...',
   disabled = false,
   className = '',
   currency = '৳',
@@ -33,11 +53,13 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
   const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   const query = value.trim().toLowerCase();
+  const queryEng = useMemo(() => toEnglishDigits(query), [query]);
 
-  // Smart search across Shop Name, Person Name, Address/Market
-  const matches = React.useMemo(() => {
+  // Smart search across Shop Name, Person Name, Address/Market, Phone
+  const customerMatches = useMemo(() => {
     if (!query) return [];
     return customers
       .filter((c) => {
@@ -45,19 +67,47 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
         const person = (c.name || '').toLowerCase();
         const addr = (c.address || '').toLowerCase();
         const phone = (c.phone || '').toLowerCase();
+        const phoneEng = toEnglishDigits(phone);
         return (
           shop.includes(query) ||
           person.includes(query) ||
           addr.includes(query) ||
-          phone.includes(query)
+          phone.includes(query) ||
+          (queryEng && phoneEng.includes(queryEng))
         );
       })
       .slice(0, 10);
-  }, [customers, query]);
+  }, [customers, query, queryEng]);
+
+  // Due-number search using prebuilt index (exact first, then prefix in natural numeric order, max 8)
+  const dueMatches = useMemo(() => {
+    if (!dueIndex || !query) return [];
+    return searchDueNumberIndex(dueIndex, value, 8);
+  }, [dueIndex, query, value]);
+
+  const navigableItems: NavigableSuggestion[] = useMemo(() => {
+    const list: NavigableSuggestion[] = [];
+    for (const customer of customerMatches) {
+      list.push({ kind: 'customer', customer });
+    }
+    for (const entry of dueMatches) {
+      list.push({ kind: 'due', entry });
+    }
+    return list;
+  }, [customerMatches, dueMatches]);
 
   useEffect(() => {
     setHighlightedIndex(0);
   }, [query]);
+
+  // Ensure keyboard-highlighted item stays visible inside scrollable dropdown
+  useEffect(() => {
+    if (!isOpen || navigableItems.length === 0) return;
+    const el = optionRefs.current[highlightedIndex];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [highlightedIndex, isOpen, navigableItems.length]);
 
   // Handle outside click to close dropdown
   useEffect(() => {
@@ -70,30 +120,50 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const handleSelect = (customer: Customer) => {
+  const handleSelectCustomer = (customer: Customer) => {
     onChange(customer.shopName || customer.name);
     onSelectCustomer(customer);
     setIsOpen(false);
   };
 
+  const handleSelectDueMatch = (entry: DueNumberIndexEntry) => {
+    onChange(entry.customer.shopName || entry.customer.name);
+    if (onSelectDueNumberMatch) {
+      onSelectDueNumberMatch(entry);
+    } else {
+      onSelectCustomer(entry.customer);
+    }
+    setIsOpen(false);
+  };
+
+  const handleSelectNavigable = (item: NavigableSuggestion) => {
+    if (item.kind === 'customer') {
+      handleSelectCustomer(item.customer);
+    } else {
+      handleSelectDueMatch(item.entry);
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (disabled) return;
 
-    if (isOpen && matches.length > 0) {
+    if (isOpen && navigableItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setHighlightedIndex((prev) => (prev + 1) % matches.length);
+        setHighlightedIndex((prev) => (prev + 1) % navigableItems.length);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setHighlightedIndex((prev) => (prev - 1 + matches.length) % matches.length);
+        setHighlightedIndex(
+          (prev) => (prev - 1 + navigableItems.length) % navigableItems.length
+        );
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
-        if (matches[highlightedIndex]) {
+        if (navigableItems[highlightedIndex]) {
           e.preventDefault();
-          handleSelect(matches[highlightedIndex]);
+          handleSelectNavigable(navigableItems[highlightedIndex]);
           return;
         }
       }
@@ -102,7 +172,7 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
         setIsOpen(false);
         return;
       }
-    } else if (e.key === 'ArrowDown' && matches.length > 0) {
+    } else if (e.key === 'ArrowDown' && navigableItems.length > 0) {
       e.preventDefault();
       setIsOpen(true);
       return;
@@ -112,6 +182,9 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
       onKeyDown(e);
     }
   };
+
+  const hasBothGroups = customerMatches.length > 0 && dueMatches.length > 0;
+  const dueOffset = customerMatches.length;
 
   return (
     <div ref={containerRef} className="relative w-full">
@@ -129,7 +202,7 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
             setIsOpen(true);
           }}
           onFocus={() => {
-            if (query.length > 0 && matches.length > 0) {
+            if (query.length > 0 && navigableItems.length > 0) {
               setIsOpen(true);
             }
           }}
@@ -144,66 +217,164 @@ export const CustomerAutocomplete: React.FC<CustomerAutocompleteProps> = ({
         )}
       </div>
 
-      {/* Autocomplete Dropdown */}
-      {isOpen && matches.length > 0 && !disabled && (
-        <div className="absolute left-0 right-0 top-full mt-1 z-50 max-h-64 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl py-1 text-xs">
-          <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
-            <span>কাস্টমার সাজেশন ({matches.length})</span>
-            <span className="text-[9px] font-normal lowercase text-slate-400">↑↓ নেভিগেশন | Enter/Tab নির্বাচন</span>
-          </div>
-
-          {matches.map((customer, idx) => {
-            const isHighlighted = idx === highlightedIndex;
-            return (
-              <div
-                key={customer.id}
-                onMouseEnter={() => setHighlightedIndex(idx)}
-                onMouseDown={(e) => {
-                  e.preventDefault(); // Prevent input blur
-                  handleSelect(customer);
-                }}
-                className={`px-3 py-2 cursor-pointer transition-colors border-b border-slate-50 last:border-0 ${
-                  isHighlighted ? 'bg-amber-50/80 text-slate-900' : 'hover:bg-slate-50 text-slate-800'
-                }`}
+      {/* Tiny removable hint chip when customer was found via due number search */}
+      {foundFromDueNo && (
+        <div className="mt-1 flex items-center pl-0.5">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-semibold font-bengali">
+            <Hash className="h-2.5 w-2.5 text-sky-600 shrink-0" />
+            <span>বাকি নং {formatShortDueNumber(foundFromDueNo)} থেকে পাওয়া</span>
+            {!disabled && onClearFoundFromDueNo && (
+              <button
+                type="button"
+                onClick={onClearFoundFromDueNo}
+                className="ml-0.5 text-sky-500 hover:text-sky-900 cursor-pointer"
+                title="হিন্ট সরান"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Store className={`h-3.5 w-3.5 shrink-0 ${isHighlighted ? 'text-amber-600' : 'text-slate-400'}`} />
-                    <span className="font-bold text-xs truncate text-slate-900">
-                      {customer.shopName}
-                    </span>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <span className="font-mono font-bold text-[11px] text-amber-800 bg-amber-100/70 border border-amber-200 px-1.5 py-0.5 rounded">
-                      বাকি: {currency} {customer.currentDue.toLocaleString()}
-                    </span>
-                  </div>
-                </div>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
+          </span>
+        </div>
+      )}
 
-                <div className="flex items-center gap-3 mt-0.5 text-[11px] text-slate-500 pl-5">
-                  <span className="flex items-center gap-1 truncate">
-                    <User className="h-3 w-3 text-slate-400" />
-                    {customer.name}
+      {/* Autocomplete Dropdown */}
+      {isOpen && navigableItems.length > 0 && !disabled && (
+        <div className="absolute left-0 right-0 top-full mt-1 z-50 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl py-1 text-xs">
+          {/* Group 1: Customers */}
+          {customerMatches.length > 0 && (
+            <div>
+              <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-50 border-b border-slate-100 flex items-center justify-between sticky top-0 z-10">
+                <span>কাস্টমার ({toBengaliDigits(customerMatches.length)})</span>
+                {!hasBothGroups && (
+                  <span className="text-[9px] font-normal lowercase text-slate-400">
+                    ↑↓ নেভিগেশন | Enter/Tab নির্বাচন
                   </span>
-                  {customer.address && (
-                    <span className="flex items-center gap-1 truncate text-slate-400">
-                      <MapPin className="h-2.5 w-2.5 text-slate-300" />
-                      {customer.address}
-                    </span>
-                  )}
-                </div>
+                )}
               </div>
-            );
-          })}
+
+              {customerMatches.map((customer, idx) => {
+                const isHighlighted = idx === highlightedIndex;
+                return (
+                  <div
+                    key={customer.id}
+                    ref={(el) => {
+                      optionRefs.current[idx] = el;
+                    }}
+                    onMouseEnter={() => setHighlightedIndex(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectCustomer(customer);
+                    }}
+                    className={`px-3 py-2 cursor-pointer transition-colors border-b border-slate-50 last:border-0 ${
+                      isHighlighted
+                        ? 'bg-amber-50/90 text-slate-900'
+                        : 'hover:bg-slate-50 text-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Store
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            isHighlighted ? 'text-amber-600' : 'text-slate-400'
+                          }`}
+                        />
+                        <span className="font-bold text-xs truncate text-slate-900">
+                          {customer.shopName}
+                        </span>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <span className="font-mono font-bold text-[11px] text-amber-800 bg-amber-100/70 border border-amber-200 px-1.5 py-0.5 rounded">
+                          বাকি: {currency} {customer.currentDue.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 mt-0.5 text-[11px] text-slate-500 pl-5">
+                      <span className="flex items-center gap-1 truncate">
+                        <User className="h-3 w-3 text-slate-400" />
+                        {customer.name}
+                      </span>
+                      {customer.address && (
+                        <span className="flex items-center gap-1 truncate text-slate-400">
+                          <MapPin className="h-2.5 w-2.5 text-slate-300" />
+                          {customer.address}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Group 2: Due Numbers ("বাকি নং") */}
+          {dueMatches.length > 0 && (
+            <div>
+              <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50/90 border-y border-sky-100 flex items-center justify-between sticky top-0 z-10">
+                <span>বাকি নং ({toBengaliDigits(dueMatches.length)})</span>
+                <span className="text-[9px] font-normal lowercase text-sky-600">
+                  ↑↓ নেভিগেশন | Enter/Tab নির্বাচন
+                </span>
+              </div>
+
+              {dueMatches.map((entry, idx) => {
+                const flatIdx = dueOffset + idx;
+                const isHighlighted = flatIdx === highlightedIndex;
+                const fullName = formatCustomerFullDisplayName(entry.customer);
+                return (
+                  <div
+                    key={`${entry.id}-${entry.normalizedDueNo}`}
+                    ref={(el) => {
+                      optionRefs.current[flatIdx] = el;
+                    }}
+                    onMouseEnter={() => setHighlightedIndex(flatIdx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectDueMatch(entry);
+                    }}
+                    className={`px-3 py-2 cursor-pointer transition-colors border-b border-slate-50 last:border-0 ${
+                      isHighlighted
+                        ? 'bg-sky-50 text-slate-900'
+                        : 'hover:bg-slate-50 text-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono font-bold text-[10px]">
+                          #{entry.shortDueNo}
+                        </span>
+                        <span className="font-bold text-xs text-slate-900 truncate">
+                          {fullName}
+                        </span>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        {entry.isPaid ? (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10.5px]">
+                            পরিশোধিত
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-mono font-bold text-[10.5px]">
+                            এখনো বাকি {currency}{toBengaliDigits(entry.remainingAmount.toLocaleString())}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
       {/* No match found indicator */}
-      {isOpen && query.length >= 2 && matches.length === 0 && !disabled && (
+      {isOpen && query.length >= 2 && navigableItems.length === 0 && !disabled && (
         <div className="absolute left-0 right-0 top-full mt-1 z-50 rounded-xl border border-slate-200 bg-white shadow-xl p-3 text-xs text-slate-600">
           <div className="flex items-center gap-2 text-slate-500">
             <Search className="h-4 w-4 text-slate-400 shrink-0" />
-            <span>কোন কাস্টমার মিলেনি। সেভ করলে এটি <strong>নতুন কাস্টমার</strong> হিসেবে স্বয়ংক্রিয়ভাবে যুক্ত হবে।</span>
+            <span>
+              কোন কাস্টমার বা বাকি নং মিলেনি। সেভ করলে এটি <strong>নতুন কাস্টমার</strong> হিসেবে স্বয়ংক্রিয়ভাবে যুক্ত হবে।
+            </span>
           </div>
         </div>
       )}

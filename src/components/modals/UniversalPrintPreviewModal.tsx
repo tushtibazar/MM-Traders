@@ -22,6 +22,7 @@ interface UniversalPrintPreviewModalProps {
   fileNamePrefix: string;
   initialAction?: 'png' | 'pdf' | null;
   headerActions?: React.ReactNode;
+  toolbarNotice?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -33,6 +34,7 @@ export const UniversalPrintPreviewModal: React.FC<UniversalPrintPreviewModalProp
   fileNamePrefix,
   initialAction = null,
   headerActions,
+  toolbarNotice,
   children,
 }) => {
   const [isExporting, setIsExporting] = useState(false);
@@ -190,6 +192,12 @@ export const UniversalPrintPreviewModal: React.FC<UniversalPrintPreviewModalProp
           </button>
         </div>
       </div>
+
+      {toolbarNotice && (
+        <div className="no-print px-4 py-1.5 bg-amber-950/90 border-b border-amber-700/50 text-amber-100 text-[11px] font-bengali text-center">
+          {toolbarNotice}
+        </div>
+      )}
 
       {/* Main Preview Workspace */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-800/60 flex justify-center print-preview-scroll">

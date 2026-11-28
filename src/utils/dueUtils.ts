@@ -1691,3 +1691,269 @@ export function calculateCustomerDueAllocation(
   };
 }
 
+export interface DueNumberIndexEntry {
+  id: string;
+  normalizedDueNo: string;
+  rawDueNo: string;
+  shortDueNo: string;
+  customerId: string;
+  customer: Customer;
+  originalAmount: number;
+  remainingAmount: number;
+  isPaid: boolean;
+  date: string;
+}
+
+/**
+ * Formats full customer label as "shopName, name, address" (deduplicating identical parts).
+ */
+export function formatCustomerFullDisplayName(customer: Customer): string {
+  const parts: string[] = [];
+  const pushUnique = (val?: string | null) => {
+    const clean = (val || '').trim();
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    if (!parts.some((p) => p.toLowerCase() === lower)) {
+      parts.push(clean);
+    }
+  };
+  pushUnique(customer.shopName);
+  pushUnique(customer.name);
+  pushUnique(customer.address);
+  return parts.join(', ');
+}
+
+/**
+ * Detects mobile-like inputs (e.g. 017..., 88017..., ০১৭...) with 6+ digits so
+ * phone number search continues matching mobile numbers without hijacking due-no lookup.
+ */
+export function isPhoneLikeQuery(query?: string | null): boolean {
+  if (!query) return false;
+  const cleaned = toEnglishDigits(query.trim()).replace(/[\s\-+()]/g, '');
+  return /^(88)?01\d{4,}$/.test(cleaned);
+}
+
+/**
+ * Builds an in-memory searchable index of all non-voided, non-deleted dues across the database
+ * (including paid dues, excluding voided/deleted dues).
+ */
+export function buildDueNumberSearchIndex(db: AppDatabase): DueNumberIndexEntry[] {
+  const customers = Array.isArray(db.customers) ? db.customers : [];
+  if (customers.length === 0) return [];
+
+  const customerMap = new Map<string, Customer>();
+  for (const c of customers) {
+    customerMap.set(c.id, c);
+  }
+
+  // Track deleted/voided IDs and due numbers from audit trail
+  const deletedLedgerIds = new Set<string>();
+  const deletedRowIds = new Set<string>();
+  const deletedNorms = new Set<string>();
+  if (Array.isArray(db.dueNumberAuditTrail)) {
+    for (const trail of db.dueNumberAuditTrail) {
+      if (!trail.isDeleted) continue;
+      if (trail.ledgerId) deletedLedgerIds.add(trail.ledgerId);
+      if (trail.dueRowId) deletedRowIds.add(trail.dueRowId);
+      if (trail.dueId) deletedRowIds.add(trail.dueId);
+      const nNew = normalizeDueNumber(trail.newDueNo);
+      const nOld = normalizeDueNumber(trail.oldDueNo);
+      if (nNew) deletedNorms.add(nNew);
+      if (nOld) deletedNorms.add(nOld);
+    }
+  }
+
+  // Track voided ledger IDs and voided due numbers per customer
+  const voidedLedgerIds = new Set<string>();
+  const voidedDueKeys = new Set<string>(); // `${customerId}::${norm}`
+  if (Array.isArray(db.customerLedgers)) {
+    for (const l of db.customerLedgers) {
+      if (
+        l.status === 'voided' ||
+        l.type === 'void_due' ||
+        l.type === 'void_sale'
+      ) {
+        voidedLedgerIds.add(l.id);
+        const refNo = l.dueNo || l.referenceId || '';
+        const norm = normalizeDueNumber(refNo);
+        if (norm && l.customerId) {
+          voidedDueKeys.add(`${l.customerId}::${norm}`);
+        }
+      }
+    }
+  }
+
+  // Per-customer allocation lookup for customers with currentDue > 0
+  const allocationByCustomer = new Map<string, Map<string, AllocatedDueItem>>();
+  for (const c of customers) {
+    if ((Number(c.currentDue) || 0) > 0) {
+      const alloc = calculateCustomerDueAllocation(c, db);
+      const byNorm = new Map<string, AllocatedDueItem>();
+      for (const item of alloc.allDues) {
+        const norm = normalizeDueNumber(item.rawDueNo || item.dueNo);
+        if (norm && !byNorm.has(norm)) {
+          byNorm.set(norm, item);
+        }
+      }
+      allocationByCustomer.set(c.id, byNorm);
+    }
+  }
+
+  const entries: DueNumberIndexEntry[] = [];
+  const seenKey = new Set<string>(); // `${customerId}::${norm}` or unique `norm`
+  const activeLedgerNorms = new Set<string>();
+
+  // 1. Collect active (non-voided) due records from customerLedgers (includes paid/settled dues!)
+  if (Array.isArray(db.customerLedgers)) {
+    for (const l of db.customerLedgers) {
+      if (
+        l.status === 'voided' ||
+        l.type === 'void_due' ||
+        l.type === 'void_sale' ||
+        l.type === 'void_payment'
+      ) {
+        continue;
+      }
+      if (deletedLedgerIds.has(l.id) || (l.dueRowId && deletedRowIds.has(l.dueRowId))) {
+        continue;
+      }
+      const debitAmt = Number(l.debit) || 0;
+      if (debitAmt <= 0) continue;
+
+      const customer = customerMap.get(l.customerId);
+      if (!customer) continue;
+
+      const refNo =
+        l.dueNo ||
+        (l.referenceId && (l.referenceId.startsWith('DUE-') || /^[A-Za-z0-9\-_]+$/.test(l.referenceId))
+          ? l.referenceId
+          : '');
+      const norm = normalizeDueNumber(refNo);
+      if (!norm) continue;
+
+      const dedupKey = `${customer.id}::${norm}`;
+      if (seenKey.has(dedupKey)) continue;
+      seenKey.add(dedupKey);
+      activeLedgerNorms.add(norm);
+
+      const allocMap = allocationByCustomer.get(customer.id);
+      const allocItem = allocMap?.get(norm);
+      const custOutstanding = Math.max(0, Number(customer.currentDue) || 0);
+      const isSettled = l.status === 'settled' || custOutstanding <= 0;
+      const remainingAmount = isSettled
+        ? 0
+        : allocItem
+        ? Math.max(0, allocItem.remainingAmount)
+        : 0;
+
+      entries.push({
+        id: l.id,
+        normalizedDueNo: norm,
+        rawDueNo: refNo,
+        shortDueNo: formatShortDueNumber(refNo),
+        customerId: customer.id,
+        customer,
+        originalAmount: debitAmt,
+        remainingAmount,
+        isPaid: remainingAmount <= 0,
+        date: l.date || '',
+      });
+    }
+  }
+
+  // 2. Collect todayDueEntries from non-voided dailySheets that are not already in ledgers and not deleted/voided
+  if (Array.isArray(db.dailySheets)) {
+    for (const s of db.dailySheets) {
+      if ((s.status as string) === 'void') continue;
+      for (const e of s.todayDueEntries || []) {
+        if (!e.dueNo) continue;
+        if (e.ledgerId && (voidedLedgerIds.has(e.ledgerId) || deletedLedgerIds.has(e.ledgerId))) {
+          continue;
+        }
+        if ((e.id && deletedRowIds.has(e.id)) || (e.dueId && deletedRowIds.has(e.dueId))) {
+          continue;
+        }
+
+        const norm = normalizeDueNumber(e.dueNo);
+        if (!norm) continue;
+        if (deletedNorms.has(norm) && !activeLedgerNorms.has(norm)) continue;
+
+        const customer =
+          (e.customerId ? customerMap.get(e.customerId) : undefined) ||
+          customers.find(
+            (c) =>
+              (e.shopName && c.shopName?.trim() === e.shopName.trim()) ||
+              (e.customerName && c.name?.trim() === e.customerName.trim())
+          );
+        if (!customer) continue;
+
+        const dedupKey = `${customer.id}::${norm}`;
+        if (seenKey.has(dedupKey) || voidedDueKeys.has(dedupKey)) continue;
+        seenKey.add(dedupKey);
+
+        const amt = Number(e.amount) || 0;
+        if (amt <= 0) continue;
+
+        const allocMap = allocationByCustomer.get(customer.id);
+        const allocItem = allocMap?.get(norm);
+        const custOutstanding = Math.max(0, Number(customer.currentDue) || 0);
+        const remainingAmount =
+          custOutstanding <= 0
+            ? 0
+            : allocItem
+            ? Math.max(0, allocItem.remainingAmount)
+            : amt;
+
+        entries.push({
+          id: e.id || `sheet-${s.id}-${norm}`,
+          normalizedDueNo: norm,
+          rawDueNo: e.dueNo,
+          shortDueNo: formatShortDueNumber(e.dueNo),
+          customerId: customer.id,
+          customer,
+          originalAmount: amt,
+          remainingAmount,
+          isPaid: remainingAmount <= 0,
+          date: s.date || '',
+        });
+      }
+    }
+  }
+
+  entries.sort((a, b) => naturalCompareDueNumbers(a.rawDueNo, b.rawDueNo));
+  return entries;
+}
+
+/**
+ * Searches the in-memory due number index:
+ * - Normalizes Bengali/English digits, trims, strips DUE-, strips leading zeros for numeric strings.
+ * - Exact matches first, then prefix matches in natural numeric order, max 8 items.
+ * - Ignores mobile-like queries (01.../8801... with 6+ digits).
+ */
+export function searchDueNumberIndex(
+  index: DueNumberIndexEntry[],
+  query: string,
+  limit: number = 8
+): DueNumberIndexEntry[] {
+  if (!index || index.length === 0) return [];
+  const trimmed = (query || '').trim();
+  if (!trimmed || isPhoneLikeQuery(trimmed)) return [];
+
+  const normQuery = normalizeDueNumber(trimmed);
+  if (!normQuery) return [];
+
+  const exact: DueNumberIndexEntry[] = [];
+  const prefix: DueNumberIndexEntry[] = [];
+
+  for (const entry of index) {
+    if (entry.normalizedDueNo === normQuery) {
+      exact.push(entry);
+    } else if (entry.normalizedDueNo.startsWith(normQuery)) {
+      prefix.push(entry);
+    }
+  }
+
+  return [...exact, ...prefix].slice(0, limit);
+}
+
+

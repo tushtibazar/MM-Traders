@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
+import { Ruler, FileText } from 'lucide-react';
 import { UniversalPrintPreviewModal } from '../modals/UniversalPrintPreviewModal';
 import { BusinessSettings, Customer } from '../../types';
 import { formatDate, toBengaliDigits } from '../../utils/dateUtils';
@@ -8,6 +9,13 @@ import {
   compareCustomersByLastDueNumber,
   getCustomerDueNumbersInfo,
 } from '../../utils/dueUtils';
+import {
+  buildDuePrintPageCss,
+  calculateDuePrintRowCapacities,
+  DUE_PRINT_DIALOG_TIP,
+  resolvePrintMargins,
+} from '../../utils/duePrintUtils';
+import { MarginTestPrintPage } from './MarginTestPrintPage';
 import { useApp } from '../../context/AppContext';
 
 interface DuePrintPreviewModalProps {
@@ -44,28 +52,8 @@ interface DuePrintPreviewModalProps {
   }>;
 }
 
-// Physical A4 constants (exact measurements in mm matching @page { size: A4 portrait; margin: 12mm 10mm 14mm 10mm; })
-// Total page size: 210mm x 297mm
-// Margins: top 12mm, right 10mm, bottom 14mm, left 10mm
-// Printable content area: 190mm width x 271mm height
-const ROW_HEIGHT_MM = 6.5;
-
-// Maximum capacity calibrated by physical component heights (both views now use single-line ~6.5mm rows):
-// Page 1 with Signatures & Totals (Single-page document):
-// 271mm - 6mm (footer) - 31mm (p1 header) - 7.5mm (thead) - 34mm (signatures & totals) - 4mm = 188.5mm -> 28 rows safely
-const PAGE_1_MAX_WITH_SIG = 28;
-
-// Page 1 without Signatures (First page of multi-page document):
-// 271mm - 6mm (footer) - 31mm (p1 header) - 7.5mm (thead) - 4mm = 222.5mm -> 34 rows safely
-const PAGE_1_MAX_NO_SIG = 34;
-
-// Continued page without Signatures (Middle pages):
-// 271mm - 6mm (footer) - 10mm (cont header) - 7.5mm (thead) - 4mm = 243.5mm -> 37 rows safely
-const CONT_MAX_NO_SIG = 37;
-
-// Continued page with Signatures & Totals (Last page of multi-page document):
-// 271mm - 6mm (footer) - 10mm (cont header) - 7.5mm (thead) - 34mm (signatures & totals) - 4mm = 209.5mm -> 32 rows safely
-const CONT_MAX_WITH_SIG = 32;
+// Physical A4 page height: 296mm (width: 210mm). Margins from Settings ("প্রিন্ট মার্জিন") are applied as
+// inner padding via box-sizing: border-box, and row capacities adapt to (296 - top - bottom).
 
 /**
  * Renders outstanding due number(s) beside the customer name on the SAME line.
@@ -145,6 +133,27 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
   flatDues = [],
 }) => {
   const { db } = useApp();
+  const [isMarginTestMode, setIsMarginTestMode] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setIsMarginTestMode(false);
+    }
+  }, [isOpen]);
+
+  const margins = useMemo(
+    () => resolvePrintMargins(settings.printMargins),
+    [settings.printMargins]
+  );
+  const capacities = useMemo(
+    () => calculateDuePrintRowCapacities(margins),
+    [margins]
+  );
+  const ROW_HEIGHT_MM = capacities.rowHeightMm;
+  const printPageCss = useMemo(
+    () => buildDuePrintPageCss(margins, 'due-shared-a4-page'),
+    [margins]
+  );
 
   const isDueMode = printViewMode === 'by_due';
 
@@ -158,15 +167,16 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
     return flatDues.filter((d) => !d.isPaid);
   }, [flatDues]);
 
-  // Dynamic pagination based on physical printable capacity
-  // Dynamic pagination based on physical printable capacity (single-line rows)
+  // Dynamic pagination based on physical printable height (296 - top - bottom)
   const pages: any[][] = useMemo(() => {
     const items = isDueMode ? activeDues : activeCustomers;
     const total = items.length;
     if (total === 0) return [[]];
 
-    // Case 1: Fits entirely on Page 1 with totals and signatures (up to 28 rows)
-    if (total <= PAGE_1_MAX_WITH_SIG) {
+    const { page1WithSig, page1NoSig, contWithSig, contNoSig } = capacities;
+
+    // Case 1: Fits entirely on Page 1 with totals and signatures
+    if (total <= page1WithSig) {
       return [items];
     }
 
@@ -176,26 +186,26 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
 
     while (remaining.length > 0) {
       if (isFirstPage) {
-        let take = PAGE_1_MAX_NO_SIG;
+        let take = page1NoSig;
         const leftAfterP1 = remaining.length - take;
         // Keep at least 2 rows with the totals block on the next page
         if (leftAfterP1 > 0 && leftAfterP1 < 2) {
-          take = remaining.length - 2;
+          take = Math.max(1, remaining.length - 2);
         }
         result.push(remaining.slice(0, take));
         remaining = remaining.slice(take);
         isFirstPage = false;
       } else {
         // If remaining fits on this page with totals and signatures
-        if (remaining.length <= CONT_MAX_WITH_SIG) {
+        if (remaining.length <= contWithSig) {
           result.push(remaining);
           remaining = [];
         } else {
-          let take = CONT_MAX_NO_SIG;
+          let take = contNoSig;
           const leftAfter = remaining.length - take;
           // Keep at least 2 rows with the totals block on the next page
           if (leftAfter > 0 && leftAfter < 2) {
-            take = remaining.length - 2;
+            take = Math.max(1, remaining.length - 2);
           }
           result.push(remaining.slice(0, take));
           remaining = remaining.slice(take);
@@ -204,7 +214,7 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
     }
 
     return result;
-  }, [isDueMode, activeDues, activeCustomers]);
+  }, [isDueMode, activeDues, activeCustomers, capacities]);
 
   const totalPages = pages.length;
 
@@ -245,93 +255,68 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
           : `Customer_Due_List_${todayDateStr}_${routeFilter !== 'all' ? routeFilter : 'All_Routes'}`
       }
       initialAction={initialAction}
+      toolbarNotice={
+        <span>
+          {DUE_PRINT_DIALOG_TIP} (বর্তমান মার্জিন: উপরে {toBengaliDigits(margins.top)} / ডানে {toBengaliDigits(margins.right)} / নিচে {toBengaliDigits(margins.bottom)} / বামে {toBengaliDigits(margins.left)} মিমি)
+        </span>
+      }
+      headerActions={
+        <button
+          type="button"
+          onClick={() => setIsMarginTestMode((prev) => !prev)}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold border transition-colors cursor-pointer ${
+            isMarginTestMode
+              ? 'bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400'
+              : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-600'
+          }`}
+          title="কাগজের চারপাশের ফাঁকা মার্জিন পরীক্ষা করতে ১ পাতার টেস্ট প্রিন্ট দেখুন"
+        >
+          {isMarginTestMode ? (
+            <>
+              <FileText className="h-4 w-4" />
+              <span>রিপোর্টে ফিরুন</span>
+            </>
+          ) : (
+            <>
+              <Ruler className="h-4 w-4 text-amber-400" />
+              <span>মার্জিন পরীক্ষা</span>
+            </>
+          )}
+        </button>
+      }
     >
-      {/* Scoped style tag enforcing exact 12mm 10mm 14mm 10mm page margin and 190mm x 271mm printable area in @media print */}
-      <style>{`
-        @page {
-          size: A4 portrait;
-          margin: 12mm 10mm 14mm 10mm;
-        }
-        @media print {
-          html, body {
-            margin: 0 !important;
-            padding: 0 !important;
-            background: #ffffff !important;
-            overflow: visible !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          .print-modal-overlay,
-          .print-preview-scroll {
-            padding: 0 !important;
-            margin: 0 !important;
-            background: transparent !important;
-            position: static !important;
-            overflow: visible !important;
-            display: block !important;
-          }
-          .printable-area {
-            padding: 0 !important;
-            margin: 0 !important;
-            width: 100% !important;
-            display: block !important;
-          }
-          .printable-a4-page.due-a4-page {
-            width: 100% !important;
-            max-width: 100% !important;
-            height: 271mm !important;
-            min-height: 271mm !important;
-            max-height: 271mm !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            box-sizing: border-box !important;
-            overflow: hidden !important;
-            page-break-after: always !important;
-            break-after: page !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
-            background: #ffffff !important;
-            box-shadow: none !important;
-            border: none !important;
-            display: flex !important;
-            flex-direction: column !important;
-            justify-content: space-between !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          .printable-a4-page.due-a4-page:last-child {
-            page-break-after: auto !important;
-            break-after: auto !important;
-          }
-        }
-      `}</style>
+      {/* Shared print CSS enforcing @page { margin: 0 } + inner mm padding on fixed 210mm x 296mm boxes */}
+      <style>{printPageCss}</style>
 
-      {pages.map((pageCustomers, pageIndex) => {
-        const isFirstPage = pageIndex === 0;
-        const isLastPage = pageIndex === totalPages - 1;
-        const pageStartIdx = pageStartIndices[pageIndex] || 1;
+      {isMarginTestMode ? (
+        <MarginTestPrintPage margins={margins} businessName={businessName} />
+      ) : (
+        pages.map((pageCustomers, pageIndex) => {
+          const isFirstPage = pageIndex === 0;
+          const isLastPage = pageIndex === totalPages - 1;
+          const pageStartIdx = pageStartIndices[pageIndex] || 1;
 
-        return (
-          <div
-            key={pageIndex}
-            className="printable-a4-page due-a4-page bg-white text-slate-900 shadow-xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between mb-8 print:mb-0"
-            style={{
-              width: '210mm',
-              maxWidth: '100%',
-              height: '297mm',
-              minHeight: '297mm',
-              maxHeight: '297mm',
-              padding: '12mm 10mm 14mm 10mm',
-              margin: '0 auto',
-              boxSizing: 'border-box',
-              overflow: 'hidden',
-              pageBreakAfter: isLastPage ? 'auto' : 'always',
-              breakAfter: isLastPage ? 'auto' : 'page',
-              pageBreakInside: 'avoid',
-              breakInside: 'avoid',
-              fontFamily: "'Hind Siliguri', 'Noto Sans Bengali', system-ui, sans-serif",
-            }}
-          >
+          return (
+            <div
+              key={pageIndex}
+              className="printable-a4-page due-shared-a4-page bg-white text-slate-900 shadow-xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between mb-8 print:mb-0"
+              style={{
+                width: '210mm',
+                maxWidth: '100%',
+                height: '296mm',
+                minHeight: '296mm',
+                maxHeight: '296mm',
+                padding: `${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm`,
+                margin: '0 auto',
+                boxSizing: 'border-box',
+                overflow: 'hidden',
+                pageBreakAfter: isLastPage ? 'auto' : 'always',
+                breakAfter: isLastPage ? 'auto' : 'page',
+                pageBreakInside: 'avoid',
+                breakInside: 'avoid',
+                fontFamily: "'Hind Siliguri', 'Noto Sans Bengali', system-ui, sans-serif",
+              }}
+            >
             {/* Top Section: Header + Table + (Optional Totals & Signatures on Last Page) */}
             <div>
               {/* PAGE 1 COMPACT HEADER */}
@@ -667,9 +652,10 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                 পাতা {toBengaliDigits(pageIndex + 1)} / {toBengaliDigits(totalPages)}
               </span>
             </div>
-          </div>
-        );
-      })}
+            </div>
+          );
+        })
+      )}
     </UniversalPrintPreviewModal>
   );
 };
