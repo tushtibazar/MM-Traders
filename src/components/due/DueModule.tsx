@@ -53,6 +53,15 @@ import { PinPromptModal } from '../modals/PinPromptModal';
 import { DueSmartSearch, DueSearchResultItem } from '../common/DueSmartSearch';
 import { DueCollectionConfirmModal } from '../modals/DueCollectionConfirmModal';
 import { DuePrintPreviewModal } from './DuePrintPreviewModal';
+import { DuesByPeriodPanel } from './DuesByPeriodPanel';
+import { DuesByPeriodPrintModal } from './DuesByPeriodPrintModal';
+import {
+  computeDuesByPeriodSummary,
+  isDateInRange,
+  PeriodFilterSelection,
+  parseYmd,
+  formatYmd,
+} from '../../utils/duePeriodUtils';
 import { CustomerEditModal } from '../modals/CustomerEditModal';
 import { DueShareModal } from '../modals/DueShareModal';
 import { AllDuesShareModal, AllDuesPrintScopeParams } from '../modals/AllDuesShareModal';
@@ -185,6 +194,17 @@ export const DueModule: React.FC<DueModuleProps> = ({
   const [selectedSrFilter, setSelectedSrFilter] = useState<string>('all');
   const [selectedRouteFilter, setSelectedRouteFilter] = useState<string>('all');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+
+  // "সময় অনুযায়ী বাকি" (Dues by Period) state & drill-down filter
+  const defaultCustomStart = useMemo(() => {
+    const p = parseYmd(todayDateStr);
+    return p ? formatYmd(p.year, p.month, 1) : todayDateStr;
+  }, [todayDateStr]);
+  const [customPeriodStartDate, setCustomPeriodStartDate] = useState<string>(defaultCustomStart);
+  const [customPeriodEndDate, setCustomPeriodEndDate] = useState<string>(todayDateStr);
+  const [selectedPeriodFilter, setSelectedPeriodFilter] = useState<PeriodFilterSelection | null>(null);
+  const [isPeriodPrintModalOpen, setIsPeriodPrintModalOpen] = useState<boolean>(false);
+  const [includeCustomInPeriodPrint, setIncludeCustomInPeriodPrint] = useState<boolean>(false);
 
   // Configured & known routes list
   const availableRoutes = useMemo(() => {
@@ -368,6 +388,110 @@ export const DueModule: React.FC<DueModuleProps> = ({
     return map;
   }, [customerDueNumbersInfoMap]);
 
+  // "সময় অনুযায়ী বাকি" live read-only single-pass summary (respects Route & SR filters, ignores search text)
+  const duesByPeriodSummary = useMemo(() => {
+    return computeDuesByPeriodSummary(db, {
+      todayDateStr,
+      weekStartDay: db.settings.weekStartDay || 'saturday',
+      customStartDate: customPeriodStartDate,
+      customEndDate: customPeriodEndDate,
+      selectedSrFilter,
+      selectedRouteFilter,
+      customerRouteMap,
+      isOwner,
+      currentUserUsername: currentUser.username,
+      currentUserRole: currentUser.role,
+    });
+  }, [
+    db,
+    todayDateStr,
+    customPeriodStartDate,
+    customPeriodEndDate,
+    selectedSrFilter,
+    selectedRouteFilter,
+    customerRouteMap,
+    isOwner,
+    currentUser.username,
+    currentUser.role,
+  ]);
+
+  const periodRouteFilterLabel = useMemo(() => {
+    if (selectedRouteFilter === 'all') return 'সকল রুট';
+    if (selectedRouteFilter === 'no_route') return 'রুট উল্লেখ নেই';
+    return selectedRouteFilter;
+  }, [selectedRouteFilter]);
+
+  const periodSrFilterLabel = useMemo(() => {
+    if (selectedSrFilter === 'all') return 'সকল এসআর';
+    const match = db.salesRepresentatives.find((s) => s.id === selectedSrFilter);
+    return match ? match.name : selectedSrFilter;
+  }, [selectedSrFilter, db.salesRepresentatives]);
+
+  // Customer IDs matching selected period filter (dues whose বাকির তারিখ falls inside range)
+  const periodMatchingCustomerIds = useMemo(() => {
+    if (!selectedPeriodFilter) return null;
+    const set = new Set<string>();
+    const voidedSaleRefs = new Set<string>();
+    (db.sales || []).forEach((s) => {
+      if (s.status === 'void') {
+        if (s.memoNo) voidedSaleRefs.add(s.memoNo);
+        if (s.id) voidedSaleRefs.add(s.id);
+      }
+    });
+    (db.customerLedgers || []).forEach((l) => {
+      if (l.type === 'void_sale' && l.referenceId) voidedSaleRefs.add(l.referenceId);
+    });
+
+    (db.customerLedgers || []).forEach((l) => {
+      if (
+        l.status === 'voided' ||
+        l.type === 'void_due' ||
+        l.type === 'void_sale' ||
+        l.type === 'void_payment'
+      ) {
+        return;
+      }
+      if (l.type === 'sale' && l.referenceId && voidedSaleRefs.has(l.referenceId)) return;
+      if (
+        l.type === 'adjustment' &&
+        !l.dueNo &&
+        !l.dueId &&
+        !l.dueRowId &&
+        (!l.referenceId || (!l.referenceId.toUpperCase().startsWith('DUE-') && !/^\d+$/.test(l.referenceId.trim())))
+      ) {
+        return;
+      }
+      if (!showPaidDues && l.status === 'settled') return;
+      if ((Number(l.debit) || 0) <= 0) return;
+      if (isDateInRange(l.date, selectedPeriodFilter.startDate, selectedPeriodFilter.endDate)) {
+        set.add(l.customerId);
+      }
+    });
+
+    (db.dailySheets || []).forEach((s) => {
+      if ((s.status as string) === 'void') return;
+      if (!isDateInRange(s.date, selectedPeriodFilter.startDate, selectedPeriodFilter.endDate)) return;
+      (s.todayDueEntries || []).forEach((e) => {
+        if (e.customerId && (Number(e.amount) || 0) > 0) {
+          set.add(e.customerId);
+        }
+      });
+    });
+
+    return set;
+  }, [selectedPeriodFilter, db.sales, db.customerLedgers, db.dailySheets, showPaidDues]);
+
+  const handleSelectPeriodDrillDown = (selection: PeriodFilterSelection) => {
+    setSelectedPeriodFilter(selection);
+    setActiveTab('customers');
+    setTimeout(() => {
+      const el = document.getElementById('due-list-section');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 50);
+  };
+
   // 1. Filtered and sorted customers ("কাস্টমার অনুযায়ী" view)
   const filteredCustomers = useMemo(() => {
     let list = db.customers.filter((c) => c.status === 'active');
@@ -436,6 +560,10 @@ export const DueModule: React.FC<DueModuleProps> = ({
       });
     }
 
+    if (periodMatchingCustomerIds) {
+      list = list.filter((c) => periodMatchingCustomerIds.has(c.id));
+    }
+
     // Sorting: customer position uses their LAST (largest) due number ascending when customerSortBy === 'due_no'
     return list.sort((a, b) => {
       if (customerSortBy === 'due_no') {
@@ -473,6 +601,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
     dueRangeMin,
     dueRangeMax,
     searchQuery,
+    periodMatchingCustomerIds,
     customerSortBy,
     sortOrder,
     db.customerLedgers,
@@ -593,6 +722,12 @@ export const DueModule: React.FC<DueModuleProps> = ({
       );
     }
 
+    if (selectedPeriodFilter) {
+      filtered = filtered.filter((d) =>
+        isDateInRange(d.date, selectedPeriodFilter.startDate, selectedPeriodFilter.endDate)
+      );
+    }
+
     // Every due in natural numeric order
     filtered.sort((a, b) => naturalCompareDueNumbers(a.rawDueNo, b.rawDueNo));
 
@@ -608,6 +743,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
     dueRangeMin,
     dueRangeMax,
     searchQuery,
+    selectedPeriodFilter,
   ]);
 
   const totalFilteredDue = useMemo(() => {
@@ -1363,6 +1499,48 @@ export const DueModule: React.FC<DueModuleProps> = ({
         </div>
       </div>
 
+      {/* Collapsible "সময় অনুযায়ী বাকি" (Dues by Period) Summary Panel */}
+      <DuesByPeriodPanel
+        summary={duesByPeriodSummary}
+        currency={currency}
+        routeFilterLabel={periodRouteFilterLabel}
+        srFilterLabel={periodSrFilterLabel}
+        customStartDate={customPeriodStartDate}
+        customEndDate={customPeriodEndDate}
+        onChangeCustomStartDate={(val) => {
+          setCustomPeriodStartDate(val);
+          if (selectedPeriodFilter?.id === 'custom') {
+            const cStart = val <= customPeriodEndDate ? val : customPeriodEndDate;
+            const cEnd = val <= customPeriodEndDate ? customPeriodEndDate : val;
+            setSelectedPeriodFilter({
+              id: 'custom',
+              label: `কাস্টম (${formatDate(cStart)} — ${formatDate(cEnd)})`,
+              startDate: cStart,
+              endDate: cEnd,
+            });
+          }
+        }}
+        onChangeCustomEndDate={(val) => {
+          setCustomPeriodEndDate(val);
+          if (selectedPeriodFilter?.id === 'custom') {
+            const cStart = customPeriodStartDate <= val ? customPeriodStartDate : val;
+            const cEnd = customPeriodStartDate <= val ? val : customPeriodStartDate;
+            setSelectedPeriodFilter({
+              id: 'custom',
+              label: `কাস্টম (${formatDate(cStart)} — ${formatDate(cEnd)})`,
+              startDate: cStart,
+              endDate: cEnd,
+            });
+          }
+        }}
+        activePeriodFilter={selectedPeriodFilter}
+        onSelectPeriodFilter={handleSelectPeriodDrillDown}
+        onOpenPrintPreview={(includeCustom) => {
+          setIncludeCustomInPeriodPrint(includeCustom);
+          setIsPeriodPrintModalOpen(true);
+        }}
+      />
+
       {/* Global Success Notification Toast */}
       {collectSuccessMsg && (
         <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-emerald-900 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 shadow-sm animate-in fade-in">
@@ -1381,7 +1559,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
       )}
 
       {/* Navigation Sub-Tabs */}
-      <div className="flex border-b border-slate-200 bg-white rounded-t-xl px-2 pt-2 gap-1 overflow-x-auto">
+      <div id="due-list-section" className="flex border-b border-slate-200 bg-white rounded-t-xl px-2 pt-2 gap-1 overflow-x-auto scroll-mt-4">
         <button
           onClick={() => setActiveTab('customers')}
           className={`px-4 py-2.5 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition-colors flex items-center gap-2 ${
@@ -1682,6 +1860,37 @@ export const DueModule: React.FC<DueModuleProps> = ({
                   )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Active Period Drill-Down Filter Chip */}
+          {selectedPeriodFilter && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-3.5 py-2 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPeriodFilter(null)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                  title="সময় ফিল্টার সরান"
+                >
+                  <span>ফিল্টার: {selectedPeriodFilter.label}</span>
+                  <span className="text-sm leading-none font-black">×</span>
+                </button>
+                {selectedPeriodFilter.startDate && selectedPeriodFilter.endDate && (
+                  <span className="text-[11px] font-mono text-rose-900">
+                    ({formatDate(selectedPeriodFilter.startDate)}
+                    {selectedPeriodFilter.startDate !== selectedPeriodFilter.endDate
+                      ? ` — ${formatDate(selectedPeriodFilter.endDate)}`
+                      : ''}
+                    )
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] text-rose-800 font-medium">
+                {activeCustomerViewMode === 'by_due'
+                  ? `মোট ${toBengaliDigits(flatDueList.length)}টি বাকি`
+                  : `মোট ${toBengaliDigits(filteredCustomers.length)} জন কাস্টমার`}
+              </span>
             </div>
           )}
 
@@ -3020,6 +3229,19 @@ export const DueModule: React.FC<DueModuleProps> = ({
         initialAction={printAction}
         printViewMode={scopedPrintPreviewData ? scopedPrintPreviewData.printViewMode : activeCustomerViewMode}
         flatDues={scopedPrintPreviewData ? scopedPrintPreviewData.flatDues : flatDueList}
+      />
+
+      {/* 5b. Dues By Period Single-Page A4 Print Preview Modal */}
+      <DuesByPeriodPrintModal
+        isOpen={isPeriodPrintModalOpen}
+        onClose={() => setIsPeriodPrintModalOpen(false)}
+        settings={db.settings}
+        currency={currency}
+        summary={duesByPeriodSummary}
+        routeFilterLabel={periodRouteFilterLabel}
+        srFilterLabel={periodSrFilterLabel}
+        todayDateStr={todayDateStr}
+        includeCustomRowInPrint={includeCustomInPeriodPrint}
       />
 
       {/* 6. Manual Due Entry Modal ("+ বাকি এন্ট্রি" - Add Existing/Opening Due) */}

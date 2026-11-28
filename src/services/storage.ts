@@ -50,6 +50,7 @@ export const INITIAL_SETTINGS: BusinessSettings = {
   dueMessageTemplate: DEFAULT_DUE_MESSAGE_TEMPLATE,
   dueListMessageTemplate: DEFAULT_DUE_LIST_MESSAGE_TEMPLATE,
   includeShopInDueMessage: false,
+  weekStartDay: 'saturday',
   businessPosition: {
     stockAdjustment: 0,
     stockNote: '',
@@ -201,6 +202,7 @@ export function getBlankDatabase(preservedSettings?: BusinessSettings, ownerUser
       dueMessageTemplate: preservedSettings?.dueMessageTemplate || INITIAL_SETTINGS.dueMessageTemplate,
       dueListMessageTemplate: preservedSettings?.dueListMessageTemplate || INITIAL_SETTINGS.dueListMessageTemplate,
       includeShopInDueMessage: preservedSettings?.includeShopInDueMessage ?? false,
+      weekStartDay: preservedSettings?.weekStartDay || 'saturday',
       businessPosition: {
         stockAdjustment: 0,
         stockNote: '',

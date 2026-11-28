@@ -59,7 +59,7 @@ import {
   normalizeWhatsAppGroupLink,
   maskWhatsAppGroupLink,
 } from '../../utils/shareUtils';
-import { RecipientDesignation, RecipientType, SavedRecipient } from '../../types';
+import { RecipientDesignation, RecipientType, SavedRecipient, WeekStartDay } from '../../types';
 
 export const SettingsModule: React.FC = () => {
   const {
@@ -97,6 +97,9 @@ export const SettingsModule: React.FC = () => {
   );
   const [includeShopInDueMessage, setIncludeShopInDueMessage] = useState<boolean>(
     Boolean(db.settings.includeShopInDueMessage)
+  );
+  const [weekStartDay, setWeekStartDay] = useState<WeekStartDay>(
+    db.settings.weekStartDay || 'saturday'
   );
   const [dueCounterWarning, setDueCounterWarning] = useState<string>('');
   const [saveMsg, setSaveMsg] = useState('');
@@ -187,6 +190,7 @@ export const SettingsModule: React.FC = () => {
       dueListMessageTemplate:
         dueListMessageTemplate.trim() || DEFAULT_DUE_LIST_MESSAGE_TEMPLATE,
       includeShopInDueMessage,
+      weekStartDay,
     });
     setSaveMsg('সেটিংস সফলভাবে সংরক্ষিত হয়েছে!');
     setTimeout(() => setSaveMsg(''), 3500);
@@ -539,6 +543,42 @@ export const SettingsModule: React.FC = () => {
                   {dueCounterWarning}
                 </p>
               )}
+            </div>
+          </div>
+
+          {/* Week Start Day Setting ("সপ্তাহ শুরু") */}
+          <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <label className="font-bold text-slate-900 block">
+                  সপ্তাহ শুরু (এই সপ্তাহের হিসাবের প্রথম দিন)
+                </label>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  বাকি পেজের "সময় অনুযায়ী বাকি" অংশে "এই সপ্তাহ" গণনা এই দিন থেকে আজ পর্যন্ত ধরা হবে।
+                </p>
+              </div>
+              <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 self-start sm:self-auto">
+                {(
+                  [
+                    { value: 'saturday', label: 'শনিবার' },
+                    { value: 'sunday', label: 'রবিবার' },
+                    { value: 'monday', label: 'সোমবার' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setWeekStartDay(opt.value)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                      weekStartDay === opt.value
+                        ? 'bg-emerald-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 

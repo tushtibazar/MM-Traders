@@ -264,6 +264,8 @@ export interface BusinessPositionSettings {
   lastSavedAt?: string;
 }
 
+export type WeekStartDay = 'saturday' | 'sunday' | 'monday';
+
 export interface BusinessSettings {
   businessName: string;
   subtitle: string;
@@ -284,6 +286,7 @@ export interface BusinessSettings {
   dueMessageTemplate?: string; // Customizable template for sharing customer due messages
   dueListMessageTemplate?: string; // Customizable template for sharing all dues list
   includeShopInDueMessage?: boolean; // When true, includes shop/area in {নাম} in share due message (default false)
+  weekStartDay?: WeekStartDay; // Default 'saturday' for "এই সপ্তাহ" period start
 }
 
 export interface DailyAccountItem {
