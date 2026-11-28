@@ -20,6 +20,8 @@ import {
   DOPayment,
   DueNumberAuditEntry,
   CashAdjustment,
+  DamageAdjustment,
+  DamageAdjustmentType,
   DailyDueEntry,
   DueMessageRecord,
   SavedRecipient,
@@ -38,6 +40,10 @@ import {
   cleanupDuplicateExpenses,
 } from '../services/expenseCleanupService';
 import { migrateDueMessageTemplate } from '../utils/shareUtils';
+import {
+  getTotalDailyDamageValue,
+  getTotalActiveDamageAdjustment,
+} from '../utils/damageUtils';
 
 export interface UnsavedChangesGuard {
   hasUnsavedChanges: () => boolean;
@@ -213,6 +219,23 @@ interface AppContextType {
     note?: string;
   }) => CashAdjustment;
   voidCashAdjustment: (id: string, reason: string, pin: string) => { success: boolean; error?: string };
+
+  // Damage Adjustments (ড্যামেজ হিসাব সমন্বয়)
+  damageAdjustments: DamageAdjustment[];
+  totalDailyDamage: number;
+  totalDamageAdjustment: number;
+  currentDamageBalance: number;
+  addDamageAdjustment: (input: {
+    date: string;
+    amount: number;
+    type: DamageAdjustmentType;
+    mode?: 'delta' | 'set_balance';
+    targetBalance?: number;
+    reference?: string;
+    note?: string;
+    pin: string;
+  }) => { success: boolean; adjustment?: DamageAdjustment; error?: string };
+  voidDamageAdjustment: (id: string, reason: string, pin: string) => { success: boolean; error?: string };
 
   // Summary Product Order
   updateSummaryProductOrder: (order: string[]) => void;
@@ -2982,6 +3005,96 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
+  // Damage Adjustments (ড্যামেজ হিসাব সমন্বয়)
+  const addDamageAdjustment = (input: {
+    date: string;
+    amount: number;
+    type: DamageAdjustmentType;
+    mode?: 'delta' | 'set_balance';
+    targetBalance?: number;
+    reference?: string;
+    note?: string;
+    pin: string;
+  }): { success: boolean; adjustment?: DamageAdjustment; error?: string } => {
+    if (!verifySecurityPin(input.pin)) {
+      return { success: false, error: 'ভুল পিন কোড! সঠিক ৪–৬ ডিজিটের নিরাপত্তা পিন দিন।' };
+    }
+
+    const numericAmount = Number(input.amount);
+    if (!Number.isFinite(numericAmount) || numericAmount === 0) {
+      return { success: false, error: 'সঠিক সমন্বয়ের পরিমাণ দিন (শূন্য নয়)।' };
+    }
+
+    const newAdjustment: DamageAdjustment = {
+      id: `dadj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      date: (input.date || todayDateStr).slice(0, 10),
+      amount: Math.round(numericAmount * 100) / 100,
+      type: input.type || (numericAmount < 0 ? 'sent_to_company' : 'correction'),
+      mode: input.mode || 'delta',
+      targetBalance:
+        input.targetBalance !== undefined && Number.isFinite(Number(input.targetBalance))
+          ? Math.round(Number(input.targetBalance) * 100) / 100
+          : undefined,
+      reference: input.reference?.trim() || undefined,
+      note: input.note?.trim() || undefined,
+      status: 'active',
+      createdAt: new Date().toISOString(),
+      createdBy: currentUser.name || currentUser.username || 'মালিক',
+    };
+
+    const updated = [newAdjustment, ...(db.damageAdjustments || [])];
+    updateDb({
+      ...db,
+      damageAdjustments: updated,
+    });
+
+    return { success: true, adjustment: newAdjustment };
+  };
+
+  const voidDamageAdjustment = (
+    id: string,
+    reason: string,
+    pin: string
+  ): { success: boolean; error?: string } => {
+    if (!verifySecurityPin(pin)) {
+      return { success: false, error: 'ভুল পিন কোড! সঠিক ৪–৬ ডিজিটের নিরাপত্তা পিন দিন।' };
+    }
+
+    const trimmedReason = (reason || '').trim();
+    if (!trimmedReason) {
+      return { success: false, error: 'বাতিল করার কারণ লিখুন।' };
+    }
+
+    const currentList = db.damageAdjustments || [];
+    const target = currentList.find((a) => a.id === id);
+    if (!target) {
+      return { success: false, error: 'ড্যামেজ সমন্বয় এন্ট্রি পাওয়া যায়নি।' };
+    }
+    if (target.status === 'voided') {
+      return { success: false, error: 'এই সমন্বয়টি ইতোমধ্যে বাতিল করা হয়েছে।' };
+    }
+
+    const updated = currentList.map((a) => {
+      if (a.id === id) {
+        return {
+          ...a,
+          status: 'voided' as const,
+          voidedAt: new Date().toISOString(),
+          voidReason: trimmedReason,
+          voidedBy: currentUser.name || currentUser.username || 'মালিক',
+        };
+      }
+      return a;
+    });
+
+    updateDb({
+      ...db,
+      damageAdjustments: updated,
+    });
+
+    return { success: true };
+  };
+
   const updateSummaryProductOrder = (order: string[]) => {
     updateDb({
       ...db,
@@ -3079,6 +3192,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const cashBalance = useMemo(() => {
     return rawCashBalance + totalCashAdjustment;
   }, [rawCashBalance, totalCashAdjustment]);
+
+  const totalDailyDamage = useMemo(() => {
+    return getTotalDailyDamageValue(db.dailySheets || []);
+  }, [db.dailySheets]);
+
+  const totalDamageAdjustment = useMemo(() => {
+    return getTotalActiveDamageAdjustment(db.damageAdjustments || []);
+  }, [db.damageAdjustments]);
+
+  const currentDamageBalance = useMemo(() => {
+    return totalDailyDamage + totalDamageAdjustment;
+  }, [totalDailyDamage, totalDamageAdjustment]);
 
   const todayDOPaymentTotal = useMemo(() => {
     return (db.doPayments || [])
@@ -3325,6 +3450,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         totalCashAdjustment,
         addCashAdjustment,
         voidCashAdjustment,
+        damageAdjustments: db.damageAdjustments || [],
+        totalDailyDamage,
+        totalDamageAdjustment,
+        currentDamageBalance,
+        addDamageAdjustment,
+        voidDamageAdjustment,
         updateSummaryProductOrder,
         resetToDemoData,
         resetToBlankData,

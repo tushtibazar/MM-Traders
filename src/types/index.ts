@@ -426,6 +426,30 @@ export interface CashAdjustment {
   createdBy: string;
 }
 
+export type DamageAdjustmentType =
+  | 'sent_to_company'
+  | 'company_claim'
+  | 'correction'
+  | 'other'
+  | 'legacy';
+
+export interface DamageAdjustment {
+  id: string;
+  date: string; // YYYY-MM-DD
+  amount: number; // positive (+) increases damage balance, negative (-) decreases damage balance
+  type: DamageAdjustmentType;
+  mode?: 'delta' | 'set_balance';
+  targetBalance?: number;
+  reference?: string; // রেফারেন্স / চালান নং
+  note?: string;
+  status: 'active' | 'voided';
+  voidedAt?: string;
+  voidReason?: string;
+  voidedBy?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
 export type RecipientDesignation = 'SR' | 'DSR' | 'TSM' | 'হেড অফ সেলস' | 'অন্যান্য';
 
 export type RecipientType = 'person' | 'whatsapp_group';
@@ -486,6 +510,7 @@ export interface AppDatabase {
   savedRecipients?: SavedRecipient[];
   doPayments?: DOPayment[];
   cashAdjustments?: CashAdjustment[];
+  damageAdjustments?: DamageAdjustment[];
   summaryProductOrder?: string[];
   dueNumberAuditTrail?: DueNumberAuditEntry[];
   dueMessages?: DueMessageRecord[];

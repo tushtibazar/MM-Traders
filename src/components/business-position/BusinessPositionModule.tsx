@@ -48,6 +48,9 @@ export const BusinessPositionModule: React.FC = () => {
     currentUser,
     totalOutstandingDue,
     cashBalance,
+    totalDailyDamage,
+    totalDamageAdjustment,
+    currentDamageBalance,
     updateSettings,
     todayDateStr,
   } = useApp();
@@ -100,11 +103,6 @@ export const BusinessPositionModule: React.FC = () => {
   );
   const [stockNote, setStockNote] = useState<string>(savedPos?.stockNote || '');
 
-  const [damageAdjustment, setDamageAdjustment] = useState<string>(
-    savedPos?.damageAdjustment !== undefined && savedPos.damageAdjustment !== 0
-      ? String(savedPos.damageAdjustment)
-      : ''
-  );
   const [damageNote, setDamageNote] = useState<string>(savedPos?.damageNote || '');
 
   const [dueAdjustment, setDueAdjustment] = useState<string>(
@@ -222,7 +220,6 @@ export const BusinessPositionModule: React.FC = () => {
       const p = db.settings.businessPosition;
       setStockAdjustment(p.stockAdjustment !== undefined ? String(p.stockAdjustment) : '');
       setStockNote(p.stockNote || '');
-      setDamageAdjustment(p.damageAdjustment !== undefined ? String(p.damageAdjustment) : '');
       setDamageNote(p.damageNote || '');
       setDueAdjustment(p.dueAdjustment !== undefined ? String(p.dueAdjustment) : '');
       setDueNote(p.dueNote || '');
@@ -275,27 +272,14 @@ export const BusinessPositionModule: React.FC = () => {
     return (db.products || []).reduce((sum, p) => sum + (Number(p.currentStock) || 0), 0);
   }, [db.products]);
 
-  // 1.2 ড্যামেজ (Damage): sum of all ড্যামেজ entries' মোট টাকা across all daily records
-  const autoDamageTotal = useMemo(() => {
-    return (db.dailySheets || []).reduce((sum, sheet) => {
-      let val = Number(sheet.totalDamageValue) || 0;
-      if (val === 0 && Array.isArray(sheet.damageItems) && sheet.damageItems.length > 0) {
-        val = sheet.damageItems.reduce(
-          (dSum, it) =>
-            dSum +
-            (Number(it.damageValue) ||
-              Number(it.finalNetAmount) ||
-              (Number(it.damageQty || 0) * Number(it.sellingPrice || 0)) ||
-              0),
-          0
-        );
-      }
-      return sum + val;
-    }, 0);
-  }, [db.dailySheets]);
+  // 1.2 ড্যামেজ (Damage): synchronized with ড্যামেজ হিসাব (Daily Damage + Damage Account Adjustments)
+  const autoDamageTotal = totalDailyDamage;
 
   const totalDamageQty = useMemo(() => {
-    return (db.dailySheets || []).reduce((sum, s) => sum + (Number(s.totalDamageQty) || 0), 0);
+    return (db.dailySheets || []).reduce((sum, s) => {
+      if ((s.status as string) === 'void') return sum;
+      return sum + (Number(s.totalDamageQty) || 0);
+    }, 0);
   }, [db.dailySheets]);
 
   // 1.3 বাকি (Due): total current outstanding due across all customers
@@ -334,9 +318,9 @@ export const BusinessPositionModule: React.FC = () => {
     return { opening, collections, dailySheetsCash, expenses };
   }, [db.payments, db.dailySheets, db.expenses, db.settings.openingCashBalance]);
 
-  // 2. EFFECTIVE LINE AMOUNTS (Auto + Manual Adjustment)
+  // 2. EFFECTIVE LINE AMOUNTS (Auto + Adjustment)
   const effectiveStock = autoStockValuation + (parseFloat(stockAdjustment) || 0);
-  const effectiveDamage = autoDamageTotal + (parseFloat(damageAdjustment) || 0);
+  const effectiveDamage = currentDamageBalance;
   const effectiveDue = autoDueTotal + (parseFloat(dueAdjustment) || 0);
   const effectiveCash = autoCashTotal + (parseFloat(cashAdjustment) || 0);
 
@@ -452,7 +436,7 @@ export const BusinessPositionModule: React.FC = () => {
     const updatedPos: BusinessPositionSettings = {
       stockAdjustment: stockAdjustment ? parseFloat(stockAdjustment) : 0,
       stockNote: stockNote.trim(),
-      damageAdjustment: damageAdjustment ? parseFloat(damageAdjustment) : 0,
+      damageAdjustment: 0,
       damageNote: damageNote.trim(),
       dueAdjustment: dueAdjustment ? parseFloat(dueAdjustment) : 0,
       dueNote: dueNote.trim(),
@@ -555,7 +539,6 @@ export const BusinessPositionModule: React.FC = () => {
 
     setStockAdjustment(p.stockAdjustment !== undefined ? String(p.stockAdjustment) : '');
     setStockNote(p.stockNote || '');
-    setDamageAdjustment(p.damageAdjustment !== undefined ? String(p.damageAdjustment) : '');
     setDamageNote(p.damageNote || '');
     setDueAdjustment(p.dueAdjustment !== undefined ? String(p.dueAdjustment) : '');
     setDueNote(p.dueNote || '');
@@ -600,7 +583,6 @@ export const BusinessPositionModule: React.FC = () => {
   const handleConfirmReset = () => {
     setStockAdjustment('');
     setStockNote('');
-    setDamageAdjustment('');
     setDamageNote('');
     setDueAdjustment('');
     setDueNote('');
@@ -761,7 +743,7 @@ export const BusinessPositionModule: React.FC = () => {
 
   const printLineItems = useMemo(() => [
     { id: 'stock', sl: '১', name: 'স্টক দ্রব্য (Stock)', desc: `বর্তমান মোট মজুদ (${totalStockUnits.toLocaleString()} একক)`, autoAmount: autoStockValuation, adjustment: parseFloat(stockAdjustment) || 0, finalAmount: effectiveStock, note: stockNote },
-    { id: 'damage', sl: '২', name: 'ড্যামেজ (Damage)', desc: `নষ্ট/ফেরত পণ্য (${totalDamageQty.toLocaleString()} পিস)`, autoAmount: autoDamageTotal, adjustment: parseFloat(damageAdjustment) || 0, finalAmount: effectiveDamage, note: damageNote },
+    { id: 'damage', sl: '২', name: 'ড্যামেজ (Damage)', desc: `নষ্ট/ফেরত পণ্য (${totalDamageQty.toLocaleString()} পিস) — ড্যামেজ হিসাব সমন্বিত`, autoAmount: autoDamageTotal, adjustment: totalDamageAdjustment, finalAmount: effectiveDamage, note: damageNote },
     { id: 'due', sl: '৩', name: 'বাকি (Due)', desc: `কাস্টমারদের নিকট বকেয়া (${customersWithDueCount} জন)`, autoAmount: autoDueTotal, adjustment: parseFloat(dueAdjustment) || 0, finalAmount: effectiveDue, note: dueNote },
     { id: 'cash', sl: '৪', name: 'ক্যাশ (Cash)', desc: 'ব্যবসার ক্যাশ ব্যালেন্স', autoAmount: autoCashTotal, adjustment: parseFloat(cashAdjustment) || 0, finalAmount: effectiveCash, note: cashNote },
     { id: 'undelivered', sl: '৫', name: 'আনডেলিভারি (Undelivered)', desc: 'অর্ডারকৃত কিন্তু অবিতরণকৃত মাল', autoAmount: 0, adjustment: effectiveUndelivered, finalAmount: effectiveUndelivered, note: undeliveredNote },
@@ -777,7 +759,7 @@ export const BusinessPositionModule: React.FC = () => {
     })),
   ], [
     totalStockUnits, autoStockValuation, stockAdjustment, effectiveStock, stockNote,
-    totalDamageQty, autoDamageTotal, damageAdjustment, effectiveDamage, damageNote,
+    totalDamageQty, autoDamageTotal, totalDamageAdjustment, effectiveDamage, damageNote,
     customersWithDueCount, autoDueTotal, dueAdjustment, effectiveDue, dueNote,
     autoCashTotal, cashAdjustment, effectiveCash, cashNote,
     effectiveUndelivered, undeliveredNote,
@@ -1212,26 +1194,35 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
                 <td className="py-3 px-3">
                   <div className="space-y-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] text-slate-500 font-medium">সমন্বয়/মন্তব্য:</span>
-                      <input
-                        type="number"
-                        value={damageAdjustment}
-                        onChange={(e) => setDamageAdjustment(e.target.value)}
-                        placeholder="± ০"
-                        className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-mono font-bold text-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-hidden"
-                      />
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                      <span className="text-[11px] text-slate-600 font-medium">ড্যামেজ হিসাব সমন্বয়:</span>
+                      <span
+                        className={`text-xs font-mono tabular-nums font-bold ${
+                          totalDamageAdjustment > 0
+                            ? 'text-emerald-700'
+                            : totalDamageAdjustment < 0
+                            ? 'text-rose-700'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {totalDamageAdjustment === 0
+                          ? `${currency} 0`
+                          : `${totalDamageAdjustment > 0 ? '+' : '−'}${currency} ${Math.abs(totalDamageAdjustment).toLocaleString()}`}
+                      </span>
                     </div>
+                    <p className="text-[10px] text-slate-500">
+                      ড্যামেজ হিসাব পাতা থেকে স্বয়ংক্রিয়ভাবে সমন্বিত (দ্বিগুণ গণনা রোধে এখানে আলাদা এন্ট্রি বন্ধ)
+                    </p>
                     <input
                       type="text"
                       value={damageNote}
                       onChange={(e) => setDamageNote(e.target.value)}
-                      placeholder="মন্তব্য (যেমন: গোডাউনের বাড়তি নষ্ট মাল)"
+                      placeholder="মন্তব্য (ঐচ্ছিক)"
                       className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-800 focus:bg-white focus:outline-hidden"
                     />
                   </div>
                 </td>
-                <td className="py-3 px-4 text-right font-mono font-bold text-sm text-emerald-700">
+                <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-sm text-emerald-700">
                   {currency} {effectiveDamage.toLocaleString()}
                 </td>
               </tr>

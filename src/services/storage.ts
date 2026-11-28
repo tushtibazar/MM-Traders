@@ -15,6 +15,8 @@ import {
   SalesRepresentative,
   DeliveryRepresentative,
   StockTransaction,
+  CashAdjustment,
+  DamageAdjustment,
   User,
 } from '../types';
 import { DEFAULT_DUE_MESSAGE_TEMPLATE, DEFAULT_DUE_LIST_MESSAGE_TEMPLATE } from '../constants/shareTemplates';
@@ -182,6 +184,7 @@ export function getBlankDatabase(preservedSettings?: BusinessSettings, ownerUser
     savedRecipients: [],
     doPayments: [],
     cashAdjustments: [],
+    damageAdjustments: [],
     summaryProductOrder: [],
     dueNumberAuditTrail: [],
     dueMessages: [],
@@ -258,6 +261,7 @@ export function getInitialDatabase(): AppDatabase {
     savedRecipients: [],
     doPayments: [],
     cashAdjustments: [],
+    damageAdjustments: [],
     summaryProductOrder: [],
     dueNumberAuditTrail: [],
     dueMessages: [],
@@ -330,6 +334,9 @@ export class StorageService {
           if (!Array.isArray(parsed.cashAdjustments)) {
             parsed.cashAdjustments = [];
           }
+          if (!Array.isArray(parsed.damageAdjustments)) {
+            parsed.damageAdjustments = [];
+          }
           if (!Array.isArray(parsed.summaryProductOrder)) {
             parsed.summaryProductOrder = parsed.settings?.summaryProductOrder || [];
           }
@@ -361,6 +368,29 @@ export class StorageService {
               }
             } catch {
               // Ignore fallback parse error
+            }
+          }
+
+          // One-time safe migration: preserve any legacy businessPosition.damageAdjustment as "পুরনো সমন্বয়" without double-counting
+          const legacyDmgAdj = Number(parsed.settings.businessPosition?.damageAdjustment) || 0;
+          const alreadyMigratedLegacyDmg = parsed.damageAdjustments.some((d) =>
+            d.id.startsWith('dmg-legacy-migrated-')
+          );
+          if (legacyDmgAdj !== 0 && !alreadyMigratedLegacyDmg) {
+            const migratedTs = parsed.settings.businessPosition?.lastSavedAt || new Date().toISOString();
+            const migratedEntry: DamageAdjustment = {
+              id: `dmg-legacy-migrated-${Date.now()}`,
+              date: migratedTs.slice(0, 10),
+              amount: legacyDmgAdj,
+              type: 'legacy',
+              note: parsed.settings.businessPosition?.damageNote?.trim() || 'পূর্বের সংরক্ষিত ড্যামেজ সমন্বয়',
+              status: 'active',
+              createdAt: migratedTs,
+              createdBy: 'মালিক (পূর্বের রেকর্ড)',
+            };
+            parsed.damageAdjustments = [migratedEntry, ...parsed.damageAdjustments];
+            if (parsed.settings.businessPosition) {
+              parsed.settings.businessPosition.damageAdjustment = 0;
             }
           }
 
@@ -540,6 +570,27 @@ export function validateBackupJson(jsonStr: string): BackupValidationResult {
         : (currentDb.dueMessages || []),
       doPayments: Array.isArray(parsed.doPayments) ? parsed.doPayments : [],
       cashAdjustments: Array.isArray(parsed.cashAdjustments) ? parsed.cashAdjustments : [],
+      damageAdjustments: (() => {
+        const list: DamageAdjustment[] = Array.isArray(parsed.damageAdjustments)
+          ? [...parsed.damageAdjustments]
+          : [];
+        const legacyAdj = Number(parsed.settings?.businessPosition?.damageAdjustment) || 0;
+        const hasLegacy = list.some((d) => d.id && d.id.startsWith('dmg-legacy-migrated-'));
+        if (legacyAdj !== 0 && !hasLegacy) {
+          const ts = parsed.settings?.businessPosition?.lastSavedAt || new Date().toISOString();
+          list.unshift({
+            id: `dmg-legacy-migrated-${Date.now()}`,
+            date: ts.slice(0, 10),
+            amount: legacyAdj,
+            type: 'legacy',
+            note: parsed.settings?.businessPosition?.damageNote?.trim() || 'পূর্বের সংরক্ষিত ড্যামেজ সমন্বয়',
+            status: 'active',
+            createdAt: ts,
+            createdBy: 'মালিক (পূর্বের রেকর্ড)',
+          });
+        }
+        return list;
+      })(),
       summaryProductOrder: Array.isArray(parsed.summaryProductOrder)
         ? parsed.summaryProductOrder
         : (parsed.settings?.summaryProductOrder || currentDb.summaryProductOrder || []),
@@ -552,7 +603,11 @@ export function validateBackupJson(jsonStr: string): BackupValidationResult {
         nextDueNumberCounter: typeof parsed.settings?.nextDueNumberCounter === 'number' && parsed.settings.nextDueNumberCounter >= 1
           ? parsed.settings.nextDueNumberCounter
           : (currentDb.settings.nextDueNumberCounter || 1),
-        businessPosition: parsed.settings?.businessPosition || currentDb.settings.businessPosition,
+        businessPosition: (() => {
+          const bp = parsed.settings?.businessPosition || currentDb.settings.businessPosition;
+          if (!bp) return bp;
+          return { ...bp, damageAdjustment: 0 };
+        })(),
       },
       lastUpdated: new Date().toISOString(),
     };
