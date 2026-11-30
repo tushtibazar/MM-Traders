@@ -61,8 +61,11 @@ import {
 } from '../../utils/shareUtils';
 import {
   DEFAULT_PRINT_MARGINS,
+  DEFAULT_LANDSCAPE_PRINT_MARGINS,
+  MAX_PRINT_MARGIN_MM,
   MIN_PRINT_MARGIN_MM,
   resolvePrintMargins,
+  resolveLandscapePrintMargins,
 } from '../../utils/duePrintUtils';
 import { RecipientDesignation, RecipientType, SavedRecipient, WeekStartDay } from '../../types';
 
@@ -111,6 +114,12 @@ export const SettingsModule: React.FC = () => {
   const [marginRight, setMarginRight] = useState<string>(String(initialMargins.right));
   const [marginBottom, setMarginBottom] = useState<string>(String(initialMargins.bottom));
   const [marginLeft, setMarginLeft] = useState<string>(String(initialMargins.left));
+  const initialLandscapeMargins = resolveLandscapePrintMargins(db.settings.landscapePrintMargins);
+  const [landscapeMarginTop, setLandscapeMarginTop] = useState<string>(String(initialLandscapeMargins.top));
+  const [landscapeMarginRight, setLandscapeMarginRight] = useState<string>(String(initialLandscapeMargins.right));
+  const [landscapeMarginBottom, setLandscapeMarginBottom] = useState<string>(String(initialLandscapeMargins.bottom));
+  const [landscapeMarginLeft, setLandscapeMarginLeft] = useState<string>(String(initialLandscapeMargins.left));
+  const [landscapeMarginError, setLandscapeMarginError] = useState<string>('');
   const [dueCounterWarning, setDueCounterWarning] = useState<string>('');
   const [saveMsg, setSaveMsg] = useState('');
 
@@ -202,6 +211,31 @@ export const SettingsModule: React.FC = () => {
     setMarginRight(String(resolvedMargins.right));
     setMarginBottom(String(resolvedMargins.bottom));
     setMarginLeft(String(resolvedMargins.left));
+
+    const rawLandscape = {
+      top: parseMarginInput(landscapeMarginTop, DEFAULT_LANDSCAPE_PRINT_MARGINS.top),
+      right: parseMarginInput(landscapeMarginRight, DEFAULT_LANDSCAPE_PRINT_MARGINS.right),
+      bottom: parseMarginInput(landscapeMarginBottom, DEFAULT_LANDSCAPE_PRINT_MARGINS.bottom),
+      left: parseMarginInput(landscapeMarginLeft, DEFAULT_LANDSCAPE_PRINT_MARGINS.left),
+    };
+    const hasBelowMinLandscape =
+      rawLandscape.top < MIN_PRINT_MARGIN_MM ||
+      rawLandscape.right < MIN_PRINT_MARGIN_MM ||
+      rawLandscape.bottom < MIN_PRINT_MARGIN_MM ||
+      rawLandscape.left < MIN_PRINT_MARGIN_MM;
+    if (hasBelowMinLandscape) {
+      setLandscapeMarginError(
+        `সর্বনিম্ন প্রিন্ট মার্জিন ${MIN_PRINT_MARGIN_MM} মিমি। ${MIN_PRINT_MARGIN_MM} মিমি-এর কম মান স্বয়ংক্রিয়ভাবে ${MIN_PRINT_MARGIN_MM} মিমি করা হয়েছে।`
+      );
+    } else {
+      setLandscapeMarginError('');
+    }
+    const resolvedLandscapeMargins = resolveLandscapePrintMargins(rawLandscape);
+    setLandscapeMarginTop(String(resolvedLandscapeMargins.top));
+    setLandscapeMarginRight(String(resolvedLandscapeMargins.right));
+    setLandscapeMarginBottom(String(resolvedLandscapeMargins.bottom));
+    setLandscapeMarginLeft(String(resolvedLandscapeMargins.left));
+
     updateSettings({
       ...db.settings,
       businessName,
@@ -218,6 +252,7 @@ export const SettingsModule: React.FC = () => {
       includeShopInDueMessage,
       weekStartDay,
       printMargins: resolvedMargins,
+      landscapePrintMargins: resolvedLandscapeMargins,
     });
     setSaveMsg('সেটিংস সফলভাবে সংরক্ষিত হয়েছে!');
     setTimeout(() => setSaveMsg(''), 3500);
@@ -684,6 +719,114 @@ export const SettingsModule: React.FC = () => {
                   (296 -
                     Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(marginTop, 15)) -
                     Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(marginBottom, 15))) *
+                    10
+                ) / 10
+              )}{' '}
+              mm
+            </p>
+          </div>
+
+          {/* Landscape Print Margins Setting ("প্রিন্ট মার্জিন — ল্যান্ডস্কেপ (মাসিক বিক্রি হিসাব)") */}
+          <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <div>
+                <label className="font-bold text-slate-900 block">
+                  প্রিন্ট মার্জিন — ল্যান্ডস্কেপ (মাসিক বিক্রি হিসাব)
+                </label>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  মাসিক বিক্রয় ও আর্থিক বিবরণী (A4 ল্যান্ডস্কেপ) প্রিন্টের চারপাশের ফাঁকা জায়গা (ডিফল্ট ১২ মিমি, সর্বনিম্ন {MIN_PRINT_MARGIN_MM} মিমি)।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLandscapeMarginTop(String(DEFAULT_LANDSCAPE_PRINT_MARGINS.top));
+                  setLandscapeMarginRight(String(DEFAULT_LANDSCAPE_PRINT_MARGINS.right));
+                  setLandscapeMarginBottom(String(DEFAULT_LANDSCAPE_PRINT_MARGINS.bottom));
+                  setLandscapeMarginLeft(String(DEFAULT_LANDSCAPE_PRINT_MARGINS.left));
+                  setLandscapeMarginError('');
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-100 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer self-start sm:self-auto"
+                title="১২ মিমি ডিফল্ট ল্যান্ডস্কেপ মার্জিনে ফিরে যান"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>ডিফল্টে ফিরুন</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {(
+                [
+                  { label: 'উপরে (mm)', val: landscapeMarginTop, setVal: setLandscapeMarginTop },
+                  { label: 'ডানে (mm)', val: landscapeMarginRight, setVal: setLandscapeMarginRight },
+                  { label: 'নিচে (mm)', val: landscapeMarginBottom, setVal: setLandscapeMarginBottom },
+                  { label: 'বামে (mm)', val: landscapeMarginLeft, setVal: setLandscapeMarginLeft },
+                ] as const
+              ).map((field) => (
+                <div key={`landscape-${field.label}`}>
+                  <span className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {field.label}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={field.val}
+                    onChange={(e) => {
+                      const clean = toEnglishDigits(e.target.value).replace(/[^0-9.]/g, '');
+                      field.setVal(clean);
+                      if (clean !== '') {
+                        const num = parseFloat(clean);
+                        if (Number.isFinite(num) && num < MIN_PRINT_MARGIN_MM) {
+                          setLandscapeMarginError(
+                            `সর্বনিম্ন মার্জিন ${MIN_PRINT_MARGIN_MM} মিমি। এর কম দিলে কাগজের প্রান্তে লেখা কেটে যেতে পারে।`
+                          );
+                        } else {
+                          setLandscapeMarginError('');
+                        }
+                      }
+                    }}
+                    onBlur={() => {
+                      const num = parseMarginInput(field.val, DEFAULT_LANDSCAPE_PRINT_MARGINS.top);
+                      if (num < MIN_PRINT_MARGIN_MM) {
+                        setLandscapeMarginError(
+                          `সর্বনিম্ন মার্জিন ${MIN_PRINT_MARGIN_MM} মিমি হওয়ায় ${MIN_PRINT_MARGIN_MM} মিমি সেট করা হয়েছে।`
+                        );
+                      } else {
+                        setLandscapeMarginError('');
+                      }
+                      const clamped = Math.max(
+                        MIN_PRINT_MARGIN_MM,
+                        Math.min(MAX_PRINT_MARGIN_MM, Math.round(num * 10) / 10)
+                      );
+                      field.setVal(String(clamped));
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-bold text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              ))}
+            </div>
+            {landscapeMarginError && (
+              <p className="mt-2 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1">
+                {landscapeMarginError}
+              </p>
+            )}
+            <p className="mt-2 text-[11px] text-slate-500 font-mono">
+              কার্যকর ল্যান্ডস্কেপ ছাপার এলাকা:{' '}
+              {Math.max(
+                150,
+                Math.round(
+                  (297 -
+                    Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(landscapeMarginLeft, 12)) -
+                    Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(landscapeMarginRight, 12))) *
+                    10
+                ) / 10
+              )}{' '}
+              ×{' '}
+              {Math.max(
+                90,
+                Math.round(
+                  (209.5 -
+                    Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(landscapeMarginTop, 12)) -
+                    Math.max(MIN_PRINT_MARGIN_MM, parseMarginInput(landscapeMarginBottom, 12))) *
                     10
                 ) / 10
               )}{' '}

@@ -20,7 +20,12 @@ import {
   User,
 } from '../types';
 import { DEFAULT_DUE_MESSAGE_TEMPLATE, DEFAULT_DUE_LIST_MESSAGE_TEMPLATE } from '../constants/shareTemplates';
-import { DEFAULT_PRINT_MARGINS, migrateLegacyPrintMargins } from '../utils/duePrintUtils';
+import {
+  DEFAULT_PRINT_MARGINS,
+  DEFAULT_LANDSCAPE_PRINT_MARGINS,
+  migrateLegacyPrintMargins,
+  resolveLandscapePrintMargins,
+} from '../utils/duePrintUtils';
 
 export const STORAGE_KEY = 'mm_traders_business_db_v2';
 export const CLEANUP_APPLIED_KEY = 'mm_traders_cleanup_applied_v3';
@@ -55,6 +60,7 @@ export const INITIAL_SETTINGS: BusinessSettings = {
   includeShopInDueMessage: false,
   weekStartDay: 'saturday',
   printMargins: { ...DEFAULT_PRINT_MARGINS },
+  landscapePrintMargins: { ...DEFAULT_LANDSCAPE_PRINT_MARGINS },
   businessPosition: {
     stockAdjustment: 0,
     stockNote: '',
@@ -209,6 +215,7 @@ export function getBlankDatabase(preservedSettings?: BusinessSettings, ownerUser
       includeShopInDueMessage: preservedSettings?.includeShopInDueMessage ?? false,
       weekStartDay: preservedSettings?.weekStartDay || 'saturday',
       printMargins: migrateLegacyPrintMargins(preservedSettings?.printMargins),
+      landscapePrintMargins: resolveLandscapePrintMargins(preservedSettings?.landscapePrintMargins),
       businessPosition: {
         stockAdjustment: 0,
         stockNote: '',
@@ -362,6 +369,7 @@ export class StorageService {
             parsed.settings.customRoutes = [];
           }
           parsed.settings.printMargins = migrateLegacyPrintMargins(parsed.settings.printMargins);
+          parsed.settings.landscapePrintMargins = resolveLandscapePrintMargins(parsed.settings.landscapePrintMargins);
 
           // Restore businessPosition if present in dedicated storage
           if (!parsed.settings.businessPosition) {
@@ -608,6 +616,7 @@ export function validateBackupJson(jsonStr: string): BackupValidationResult {
           ? parsed.settings.nextDueNumberCounter
           : (currentDb.settings.nextDueNumberCounter || 1),
         printMargins: migrateLegacyPrintMargins(parsed.settings?.printMargins),
+        landscapePrintMargins: resolveLandscapePrintMargins(parsed.settings?.landscapePrintMargins),
         businessPosition: (() => {
           const bp = parsed.settings?.businessPosition || currentDb.settings.businessPosition;
           if (!bp) return bp;

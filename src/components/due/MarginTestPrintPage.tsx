@@ -1,30 +1,45 @@
 import React from 'react';
 import { PrintMargins } from '../../types';
 import { toBengaliDigits } from '../../utils/dateUtils';
-import { resolvePrintMargins } from '../../utils/duePrintUtils';
+import {
+  A4PrintOrientation,
+  resolveLandscapePrintMargins,
+  resolvePrintMargins,
+} from '../../utils/duePrintUtils';
 
 interface MarginTestPrintPageProps {
   margins?: Partial<PrintMargins> | null;
   businessName?: string;
+  orientation?: A4PrintOrientation;
+  pageClassName?: string;
 }
 
 export const MarginTestPrintPage: React.FC<MarginTestPrintPageProps> = ({
   margins,
   businessName = 'MM TRADERS',
+  orientation = 'portrait',
+  pageClassName,
 }) => {
-  const m = resolvePrintMargins(margins);
-  const contentW = Math.round((210 - m.left - m.right) * 10) / 10;
-  const contentH = Math.round((296 - m.top - m.bottom) * 10) / 10;
+  const isLandscape = orientation === 'landscape';
+  const m = isLandscape
+    ? resolveLandscapePrintMargins(margins)
+    : resolvePrintMargins(margins);
+  const paperW = isLandscape ? 297 : 210;
+  const paperH = isLandscape ? 209.5 : 296;
+  const effectivePageClass =
+    pageClassName || (isLandscape ? 'monthly-sales-a4-page' : 'due-shared-a4-page');
+  const contentW = Math.round((paperW - m.left - m.right) * 10) / 10;
+  const contentH = Math.round((paperH - m.top - m.bottom) * 10) / 10;
 
   return (
     <div
-      className="printable-a4-page due-shared-a4-page bg-white text-slate-900 shadow-xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between"
+      className={`printable-a4-page ${effectivePageClass} bg-white text-slate-900 shadow-xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between`}
       style={{
-        width: '210mm',
-        maxWidth: '100%',
-        height: '296mm',
-        minHeight: '296mm',
-        maxHeight: '296mm',
+        width: `${paperW}mm`,
+        maxWidth: `${paperW}mm`,
+        height: `${paperH}mm`,
+        minHeight: `${paperH}mm`,
+        maxHeight: `${paperH}mm`,
         padding: `${m.top}mm ${m.right}mm ${m.bottom}mm ${m.left}mm`,
         margin: '0 auto',
         boxSizing: 'border-box',
@@ -51,7 +66,7 @@ export const MarginTestPrintPage: React.FC<MarginTestPrintPageProps> = ({
             মার্জিন পরীক্ষা (Margin Test)
           </div>
           <h2 className="text-lg font-black text-slate-950 font-bengali">
-            {businessName} — A4 প্রিন্ট মার্জিন সীমা
+            {businessName} — {isLandscape ? 'A4 ল্যান্ডস্কেপ প্রিন্ট মার্জিন সীমা' : 'A4 প্রিন্ট মার্জিন সীমা'}
           </h2>
           <p className="text-sm font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-4 py-2.5 font-bengali">
             ধারের ফাঁকা অংশে কিছু ছাপা হবে না
@@ -60,7 +75,7 @@ export const MarginTestPrintPage: React.FC<MarginTestPrintPageProps> = ({
             উপরের ড্যাশ করা বর্ডার লাইনটি ঠিক আপনার সেট করা মার্জিনের ভেতরের সীমা নির্দেশ করছে। এই বর্ডারের বাইরের সাদা অংশটুকু (উপরে {toBengaliDigits(m.top)} mm, ডানে {toBengaliDigits(m.right)} mm, নিচে {toBengaliDigits(m.bottom)} mm, বামে {toBengaliDigits(m.left)} mm) কাগজের প্রান্তে ফাঁকা থাকবে।
           </p>
           <div className="text-[11px] font-mono text-slate-700 bg-slate-50 border border-slate-200 rounded px-3 py-1.5 inline-block">
-            কাগজ: ২১০ × ২৯৬ mm | ছাপার এলাকা: {toBengaliDigits(contentW)} × {toBengaliDigits(contentH)} mm
+            কাগজ: {toBengaliDigits(paperW)} × {toBengaliDigits(paperH)} mm ({isLandscape ? 'ল্যান্ডস্কেপ' : 'পোর্ট্রেট'}) | ছাপার এলাকা: {toBengaliDigits(contentW)} × {toBengaliDigits(contentH)} mm
           </div>
         </div>
 

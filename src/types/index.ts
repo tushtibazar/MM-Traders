@@ -296,7 +296,8 @@ export interface BusinessSettings {
   dueListMessageTemplate?: string; // Customizable template for sharing all dues list
   includeShopInDueMessage?: boolean; // When true, includes shop/area in {নাম} in share due message (default false)
   weekStartDay?: WeekStartDay; // Default 'saturday' for "এই সপ্তাহ" period start
-  printMargins?: PrintMargins; // Customizable A4 print margins in mm (default 15mm all sides, min 8mm)
+  printMargins?: PrintMargins; // Customizable A4 portrait print margins in mm (default 15mm all sides, min 8mm)
+  landscapePrintMargins?: PrintMargins; // Customizable A4 landscape print margins in mm (default 12mm all sides, min 8mm)
 }
 
 export interface DailyAccountItem {
