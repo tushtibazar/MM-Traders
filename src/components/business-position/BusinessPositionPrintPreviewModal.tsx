@@ -4,6 +4,11 @@ import { PrintHeader } from '../common/PrintHeader';
 import { BusinessSettings } from '../../types';
 import { formatDate } from '../../utils/dateUtils';
 
+interface PositionSubRow {
+  description: string;
+  amount: number;
+}
+
 interface PositionLineItem {
   id: string;
   sl: string;
@@ -13,6 +18,7 @@ interface PositionLineItem {
   adjustment: number;
   finalAmount: number;
   note?: string;
+  subRows?: PositionSubRow[];
 }
 
 interface BusinessPositionPrintPreviewModalProps {
@@ -83,62 +89,85 @@ export const BusinessPositionPrintPreviewModal: React.FC<BusinessPositionPrintPr
           />
 
           {/* Table */}
-          <div className="border border-slate-300 rounded-sm overflow-hidden mt-3">
-            <table className="w-full text-left text-xs border-collapse">
+          <div className="border border-slate-300 rounded-sm overflow-hidden mt-2">
+            <table className="w-full text-left text-[11px] border-collapse">
               <thead>
                 <tr className="bg-slate-100 border-b border-slate-300 text-slate-800 font-bold">
-                  <th className="py-2 px-2 text-center w-8 border-r border-slate-300">#</th>
-                  <th className="py-2 px-3 border-r border-slate-300">খাত ও বিবরণ</th>
-                  <th className="py-2 px-3 text-right border-r border-slate-300">অটো রেকর্ড</th>
-                  <th className="py-2 px-3 text-right border-r border-slate-300">সমন্বয়</th>
-                  <th className="py-2 px-3 text-right border-r border-slate-300">চূড়ান্ত পরিমাণ</th>
-                  <th className="py-2 px-3">মন্তব্য / বিবরণ</th>
+                  <th className="py-1.5 px-2 text-center w-8 border-r border-slate-300">#</th>
+                  <th className="py-1.5 px-2.5 border-r border-slate-300">খাত ও বিবরণ</th>
+                  <th className="py-1.5 px-2.5 text-right border-r border-slate-300">অটো রেকর্ড</th>
+                  <th className="py-1.5 px-2.5 text-right border-r border-slate-300">সমন্বয়</th>
+                  <th className="py-1.5 px-2.5 text-right border-r border-slate-300">চূড়ান্ত পরিমাণ</th>
+                  <th className="py-1.5 px-2.5">মন্তব্য / বিবরণ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {lineItems.map((item) => (
                   <tr key={item.id} className="hover:bg-slate-50/50">
-                    <td className="py-1.5 px-2 text-center font-mono text-slate-500 border-r border-slate-200">
+                    <td className="py-1 px-2 text-center font-mono text-slate-500 border-r border-slate-200 align-top">
                       {item.sl}
                     </td>
-                    <td className="py-1.5 px-3 border-r border-slate-200">
-                      <span className="font-bold text-slate-900 block">{item.name}</span>
-                      <span className="text-[10px] text-slate-500 block font-normal">
+                    <td className="py-1 px-2.5 border-r border-slate-200 align-top">
+                      <span className="font-bold text-slate-900 block leading-tight">{item.name}</span>
+                      <span className="text-[10px] text-slate-500 block font-normal leading-tight">
                         {item.desc}
                       </span>
                     </td>
-                    <td className="py-1.5 px-3 text-right font-mono text-slate-600 border-r border-slate-200">
+                    <td className="py-1 px-2.5 text-right font-mono text-slate-600 border-r border-slate-200 align-top whitespace-nowrap">
                       {item.autoAmount > 0 ? `${currency} ${item.autoAmount.toLocaleString()}` : '-'}
                     </td>
-                    <td className="py-1.5 px-3 text-right font-mono border-r border-slate-200">
+                    <td className="py-1 px-2.5 text-right font-mono border-r border-slate-200 align-top whitespace-nowrap">
                       {item.adjustment !== 0 ? (
                         <span
                           className={
                             item.adjustment > 0 ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'
                           }
                         >
-                          {item.adjustment > 0 ? '+' : ''}
-                          {currency} {item.adjustment.toLocaleString()}
+                          {item.adjustment > 0 ? '+' : '-'}
+                          {currency} {Math.abs(item.adjustment).toLocaleString()}
                         </span>
                       ) : (
                         <span className="text-slate-400">০</span>
                       )}
                     </td>
-                    <td className="py-1.5 px-3 text-right font-mono font-bold text-slate-900 border-r border-slate-200">
-                      {currency} {item.finalAmount.toLocaleString()}
+                    <td
+                      className={`py-1 px-2.5 text-right font-mono font-bold border-r border-slate-200 align-top whitespace-nowrap ${
+                        item.finalAmount < 0 ? 'text-rose-700' : 'text-slate-900'
+                      }`}
+                    >
+                      {item.finalAmount < 0 ? '-' : ''}
+                      {currency} {Math.abs(item.finalAmount).toLocaleString()}
                     </td>
-                    <td className="py-1.5 px-3 text-[11px] text-slate-600 truncate max-w-[130px]">
-                      {item.note || '-'}
+                    <td className="py-1 px-2.5 text-[10px] text-slate-700 align-top max-w-[180px]">
+                      {item.subRows && item.subRows.length > 0 ? (
+                        <div className="space-y-0.5">
+                          {item.subRows.map((sub, sIdx) => (
+                            <div key={sIdx} className="flex items-center justify-between gap-2 leading-tight">
+                              <span className="truncate">{sub.description || 'বিবরণ নেই'}</span>
+                              <span
+                                className={`font-mono font-semibold shrink-0 ${
+                                  sub.amount < 0 ? 'text-rose-700' : 'text-slate-800'
+                                }`}
+                              >
+                                {sub.amount < 0 ? '-' : ''}
+                                {currency} {Math.abs(sub.amount).toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="block truncate text-slate-600">{item.note || '-'}</span>
+                      )}
                     </td>
                   </tr>
                 ))}
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 font-bold border-t-2 border-slate-400 text-xs">
-                  <td colSpan={4} className="py-2 px-3 text-right text-slate-900">
+                  <td colSpan={4} className="py-1.5 px-3 text-right text-slate-900">
                     সর্বমোট ব্যবসার আর্থিক পজিশন (Total Gross Position):
                   </td>
-                  <td className="py-2 px-3 text-right font-mono text-indigo-900 text-sm">
+                  <td className="py-1.5 px-2.5 text-right font-mono text-indigo-900 text-sm whitespace-nowrap">
                     {currency} {totalPosition.toLocaleString()}
                   </td>
                   <td></td>

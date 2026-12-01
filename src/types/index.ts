@@ -256,6 +256,8 @@ export interface BusinessPositionSettings {
   doNote?: string;
   vehicleStockAmount?: number;
   vehicleStockNote?: string;
+  damagedSentItems?: OtherPositionItem[];
+  lentMoneyItems?: OtherPositionItem[];
   others?: OtherPositionItem[];
   originalInvestment?: number;
   supplierPayables?: number;

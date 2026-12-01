@@ -85,6 +85,8 @@ export const INITIAL_SETTINGS: BusinessSettings = {
     lessAdjustment: 0,
     lessAmount: 0,
     lessNote: '',
+    damagedSentItems: [],
+    lentMoneyItems: [],
     others: [],
     originalInvestment: 0,
     supplierPayables: 0,
@@ -240,6 +242,8 @@ export function getBlankDatabase(preservedSettings?: BusinessSettings, ownerUser
         lessAdjustment: 0,
         lessAmount: 0,
         lessNote: '',
+        damagedSentItems: [],
+        lentMoneyItems: [],
         others: [],
         originalInvestment: 0,
         supplierPayables: 0,
@@ -620,7 +624,12 @@ export function validateBackupJson(jsonStr: string): BackupValidationResult {
         businessPosition: (() => {
           const bp = parsed.settings?.businessPosition || currentDb.settings.businessPosition;
           if (!bp) return bp;
-          return { ...bp, damageAdjustment: 0 };
+          return {
+            ...bp,
+            damageAdjustment: 0,
+            damagedSentItems: Array.isArray(bp.damagedSentItems) ? bp.damagedSentItems : [],
+            lentMoneyItems: Array.isArray(bp.lentMoneyItems) ? bp.lentMoneyItems : [],
+          };
         })(),
       },
       lastUpdated: new Date().toISOString(),

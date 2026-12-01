@@ -34,13 +34,97 @@ import {
   Eye,
   ImageDown,
   FileDown,
+  PackageCheck,
+  HandCoins,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { BusinessPositionSettings, CustomPositionItem, OtherPositionItem } from '../../types';
 import { BusinessPositionPrintPreviewModal } from './BusinessPositionPrintPreviewModal';
 import { PinPromptModal } from '../modals/PinPromptModal';
-import { formatDate } from '../../utils/dateUtils';
+import { formatDate, toBengaliDigits } from '../../utils/dateUtils';
 import { toEnglishDigits } from '../../utils/dueUtils';
+
+const formatAmountWithCommas = (num: number): string => {
+  if (!Number.isFinite(num) || num === 0) return '';
+  const sign = num < 0 ? '-' : '';
+  const abs = Math.abs(num);
+  const [intPart, decPart] = String(abs).split('.');
+  const formattedInt = Number(intPart).toLocaleString('en-US');
+  return decPart !== undefined ? `${sign}${formattedInt}.${decPart}` : `${sign}${formattedInt}`;
+};
+
+interface CommaAmountInputProps {
+  value: number;
+  onChange: (num: number) => void;
+  placeholder?: string;
+  ariaLabel?: string;
+}
+
+const CommaAmountInput: React.FC<CommaAmountInputProps> = ({
+  value,
+  onChange,
+  placeholder = '০',
+  ariaLabel,
+}) => {
+  const [isFocused, setIsFocused] = useState(false);
+  const [draftText, setDraftText] = useState('');
+
+  const handleFocus = () => {
+    setIsFocused(true);
+    setDraftText(value === 0 ? '' : String(value));
+  };
+
+  const handleBlur = () => {
+    setIsFocused(false);
+  };
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const eng = toEnglishDigits(e.target.value).replace(/,/g, '').replace(/\s+/g, '');
+    // Allow optional leading '-', digits, and a single '.'
+    let cleaned = '';
+    let hasDot = false;
+    for (let i = 0; i < eng.length; i++) {
+      const ch = eng[i];
+      if (ch === '-' && i === 0) {
+        cleaned += ch;
+      } else if (ch >= '0' && ch <= '9') {
+        cleaned += ch;
+      } else if (ch === '.' && !hasDot) {
+        hasDot = true;
+        cleaned += ch;
+      }
+    }
+    setDraftText(cleaned);
+
+    if (cleaned === '' || cleaned === '-' || cleaned === '.' || cleaned === '-.') {
+      onChange(0);
+      return;
+    }
+    const parsed = parseFloat(cleaned);
+    onChange(Number.isFinite(parsed) ? parsed : 0);
+  };
+
+  const displayValue = isFocused ? draftText : formatAmountWithCommas(value);
+  const isNegative = value < 0 || (isFocused && draftText.startsWith('-'));
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      aria-label={ariaLabel}
+      value={displayValue}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
+      onChange={handleChange}
+      placeholder={placeholder}
+      className={`no-spinners w-32 text-right rounded-md border bg-white px-2.5 py-1.5 text-xs font-mono font-bold focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-hidden ${
+        isNegative
+          ? 'text-rose-600 border-rose-300'
+          : 'text-slate-900 border-slate-300'
+      }`}
+    />
+  );
+};
 
 export const BusinessPositionModule: React.FC = () => {
   const {
@@ -169,12 +253,33 @@ export const BusinessPositionModule: React.FC = () => {
   );
   const [lessNote, setLessNote] = useState<string>(savedPos?.lessNote || '');
 
-  // 3. "আদার্স" (OTHERS) LINE ITEMS LIST (Free-text label/description + amount)
+  // 3. "ড্যামেজ পাঠানো হয়েছে (কোম্পানির কাছে)" & "ধার দেওয়া হয়েছে" & "আদার্স" LINE ITEMS LIST
+  const [damagedSentList, setDamagedSentList] = useState<OtherPositionItem[]>(
+    savedPos?.damagedSentItems && savedPos.damagedSentItems.length > 0
+      ? savedPos.damagedSentItems
+      : [{ id: `dmg-sent-${Date.now()}`, description: '', amount: 0 }]
+  );
+
+  const [lentMoneyList, setLentMoneyList] = useState<OtherPositionItem[]>(
+    savedPos?.lentMoneyItems && savedPos.lentMoneyItems.length > 0
+      ? savedPos.lentMoneyItems
+      : [{ id: `lent-${Date.now()}`, description: '', amount: 0 }]
+  );
+
   const [othersList, setOthersList] = useState<OtherPositionItem[]>(
     savedPos?.others && savedPos.others.length > 0
       ? savedPos.others
       : [{ id: `other-${Date.now()}`, description: '', amount: 0 }]
   );
+
+  // Simple confirmation modal state (no PIN) for deleting rows or applying reference hint
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    variant: 'danger' | 'primary';
+    onConfirm: () => void;
+  } | null>(null);
 
   // 4. "মূল ইনভেস্টমেন্ট" (ORIGINAL INVESTMENT) INPUT FIELD
   const [originalInvestment, setOriginalInvestment] = useState<string>(
@@ -241,6 +346,18 @@ export const BusinessPositionModule: React.FC = () => {
       setBankNote(p.bankNote || '');
       setLessAmount(p.lessAmount !== undefined && p.lessAmount !== 0 ? String(p.lessAmount) : '');
       setLessNote(p.lessNote || '');
+
+      if (p.damagedSentItems && p.damagedSentItems.length > 0) {
+        setDamagedSentList(p.damagedSentItems);
+      } else {
+        setDamagedSentList([{ id: `dmg-sent-${Date.now()}`, description: '', amount: 0 }]);
+      }
+
+      if (p.lentMoneyItems && p.lentMoneyItems.length > 0) {
+        setLentMoneyList(p.lentMoneyItems);
+      } else {
+        setLentMoneyList([{ id: `lent-${Date.now()}`, description: '', amount: 0 }]);
+      }
 
       if (p.others && p.others.length > 0) {
         setOthersList(p.others);
@@ -333,6 +450,25 @@ export const BusinessPositionModule: React.FC = () => {
   const effectiveBank = parseFloat(bankBalance) || 0;
   const effectiveLess = parseFloat(lessAmount) || 0;
 
+  // New Group Totals: ড্যামেজ পাঠানো হয়েছে & ধার দেওয়া হয়েছে
+  const totalDamagedSent = useMemo(() => {
+    return damagedSentList.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+  }, [damagedSentList]);
+
+  const totalLentMoney = useMemo(() => {
+    return lentMoneyList.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+  }, [lentMoneyList]);
+
+  // Active (not voided) "কোম্পানিতে পাঠানো" adjustments total from ড্যামেজ হিসাব (shown as positive reference)
+  const hasDamageAdjustmentHistory = Array.isArray(db.damageAdjustments);
+  const sentToCompanyReferenceTotal = useMemo(() => {
+    if (!Array.isArray(db.damageAdjustments)) return 0;
+    const rawSum = db.damageAdjustments
+      .filter((a) => a.status === 'active' && a.type === 'sent_to_company')
+      .reduce((sum, a) => sum + Math.abs(Number(a.amount) || 0), 0);
+    return Math.round(rawSum * 100) / 100;
+  }, [db.damageAdjustments]);
+
   // Others Total
   const totalOthersAmount = useMemo(() => {
     return othersList.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
@@ -346,12 +482,14 @@ export const BusinessPositionModule: React.FC = () => {
   }, [customItems]);
 
   // সর্বমোট (TOTAL POSITION) CALCULATION
-  // Sums: স্টক দ্রব্য + ড্যামেজ + বাকি + ক্যাশ + আনডেলিভারি + ক্যাম্পেইন + অ্যাপ ক্যাশ + ডিও + গাড়িতে + ব্যাংক + কোম্পানি লেইস + আদার্স + any custom items
+  // Sums: স্টক দ্রব্য + ড্যামেজ + ড্যামেজ পাঠানো হয়েছে + বাকি + ধার দেওয়া হয়েছে + ক্যাশ + আনডেলিভারি + ক্যাম্পেইন + অ্যাপ ক্যাশ + ডিও + গাড়িতে + ব্যাংক + কোম্পানি লেইস + আদার্স + any custom items
   const totalPosition = useMemo(() => {
     return (
       effectiveStock +
       effectiveDamage +
+      totalDamagedSent +
       effectiveDue +
+      totalLentMoney +
       effectiveCash +
       effectiveUndelivered +
       effectiveCampaign +
@@ -366,7 +504,9 @@ export const BusinessPositionModule: React.FC = () => {
   }, [
     effectiveStock,
     effectiveDamage,
+    totalDamagedSent,
     effectiveDue,
+    totalLentMoney,
     effectiveCash,
     effectiveUndelivered,
     effectiveCampaign,
@@ -395,6 +535,119 @@ export const BusinessPositionModule: React.FC = () => {
   // "পার্থক্য (Difference)" = সর্বমোট (Total Position) − মূল ইনভেস্টমেন্ট (Original Investment)
   const numOriginalInvestment = parseFloat(originalInvestment) || 0;
   const investmentDifference = totalPosition - numOriginalInvestment;
+
+  // DAMAGED SENT LIST HANDLERS ("ড্যামেজ পাঠানো হয়েছে")
+  const handleAddDamagedSent = () => {
+    setDamagedSentList((prev) => [
+      ...prev,
+      { id: `dmg-sent-${Date.now()}-${Math.random()}`, description: '', amount: 0 },
+    ]);
+  };
+
+  const handleUpdateDamagedSentDesc = (id: string, description: string) => {
+    setDamagedSentList((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, description } : item))
+    );
+  };
+
+  const handleUpdateDamagedSentAmount = (id: string, amount: number) => {
+    setDamagedSentList((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, amount } : item))
+    );
+  };
+
+  const handleRequestRemoveDamagedSent = (item: OtherPositionItem) => {
+    if (damagedSentList.length <= 1) return;
+    setConfirmAction({
+      title: 'সারি মুছে ফেলুন',
+      message: `আপনি কি "ড্যামেজ পাঠানো হয়েছে" থেকে "${item.description.trim() || 'এই সারি'}" (${currency} ${Math.abs(Number(item.amount) || 0).toLocaleString()}) মুছে ফেলতে চান?`,
+      confirmLabel: 'হ্যাঁ, মুছে ফেলুন',
+      variant: 'danger',
+      onConfirm: () => {
+        setDamagedSentList((prev) => {
+          const filtered = prev.filter((it) => it.id !== item.id);
+          return filtered.length > 0
+            ? filtered
+            : [{ id: `dmg-sent-${Date.now()}`, description: '', amount: 0 }];
+        });
+        setConfirmAction(null);
+      },
+    });
+  };
+
+  const applySentToCompanyRow = () => {
+    const newRow: OtherPositionItem = {
+      id: `dmg-sent-${Date.now()}-${Math.random()}`,
+      description: 'ড্যামেজ হিসাব থেকে',
+      amount: sentToCompanyReferenceTotal,
+    };
+    setDamagedSentList((prev) => {
+      const nonEmpty = prev.filter(
+        (r) => r.description.trim() !== '' || (Number(r.amount) || 0) !== 0
+      );
+      return nonEmpty.length > 0 ? [...nonEmpty, newRow] : [newRow];
+    });
+  };
+
+  const handleApplySentToCompanyReference = () => {
+    if (sentToCompanyReferenceTotal <= 0) return;
+    const hasExistingValues = damagedSentList.some(
+      (r) => r.description.trim() !== '' || (Number(r.amount) || 0) !== 0
+    );
+    if (hasExistingValues) {
+      setConfirmAction({
+        title: 'নতুন সারি যোগ নিশ্চিতকরণ',
+        message: `"ড্যামেজ পাঠানো হয়েছে" তালিকায় ইতিমধ্যে মান রয়েছে। বিদ্যমান সারিগুলো অক্ষত রেখে নতুন একটি সারিতে "ড্যামেজ হিসাব থেকে" (${currency} ${sentToCompanyReferenceTotal.toLocaleString()}) যোগ করতে চান?`,
+        confirmLabel: 'হ্যাঁ, যোগ করুন',
+        variant: 'primary',
+        onConfirm: () => {
+          applySentToCompanyRow();
+          setConfirmAction(null);
+        },
+      });
+    } else {
+      applySentToCompanyRow();
+    }
+  };
+
+  // LENT MONEY LIST HANDLERS ("ধার দেওয়া হয়েছে")
+  const handleAddLentMoney = () => {
+    setLentMoneyList((prev) => [
+      ...prev,
+      { id: `lent-${Date.now()}-${Math.random()}`, description: '', amount: 0 },
+    ]);
+  };
+
+  const handleUpdateLentMoneyDesc = (id: string, description: string) => {
+    setLentMoneyList((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, description } : item))
+    );
+  };
+
+  const handleUpdateLentMoneyAmount = (id: string, amount: number) => {
+    setLentMoneyList((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, amount } : item))
+    );
+  };
+
+  const handleRequestRemoveLentMoney = (item: OtherPositionItem) => {
+    if (lentMoneyList.length <= 1) return;
+    setConfirmAction({
+      title: 'সারি মুছে ফেলুন',
+      message: `আপনি কি "ধার দেওয়া হয়েছে" থেকে "${item.description.trim() || 'এই সারি'}" (${currency} ${Math.abs(Number(item.amount) || 0).toLocaleString()}) মুছে ফেলতে চান?`,
+      confirmLabel: 'হ্যাঁ, মুছে ফেলুন',
+      variant: 'danger',
+      onConfirm: () => {
+        setLentMoneyList((prev) => {
+          const filtered = prev.filter((it) => it.id !== item.id);
+          return filtered.length > 0
+            ? filtered
+            : [{ id: `lent-${Date.now()}`, description: '', amount: 0 }];
+        });
+        setConfirmAction(null);
+      },
+    });
+  };
 
   // OTHERS LIST HANDLERS
   const handleAddOther = () => {
@@ -460,6 +713,12 @@ export const BusinessPositionModule: React.FC = () => {
       lessAmount: lessAmount ? parseFloat(lessAmount) : 0,
       lessNote: lessNote.trim(),
 
+      damagedSentItems: damagedSentList.filter(
+        (o) => o.description.trim() !== '' || (Number(o.amount) || 0) !== 0
+      ),
+      lentMoneyItems: lentMoneyList.filter(
+        (o) => o.description.trim() !== '' || (Number(o.amount) || 0) !== 0
+      ),
       others: othersList.filter((o) => o.description.trim() !== '' || o.amount !== 0),
       originalInvestment: originalInvestment ? parseFloat(originalInvestment) : 0,
 
@@ -561,6 +820,18 @@ export const BusinessPositionModule: React.FC = () => {
     setLessAmount(p.lessAmount !== undefined && p.lessAmount !== 0 ? String(p.lessAmount) : '');
     setLessNote(p.lessNote || '');
 
+    if (p.damagedSentItems && p.damagedSentItems.length > 0) {
+      setDamagedSentList(p.damagedSentItems);
+    } else {
+      setDamagedSentList([{ id: `dmg-sent-${Date.now()}`, description: '', amount: 0 }]);
+    }
+
+    if (p.lentMoneyItems && p.lentMoneyItems.length > 0) {
+      setLentMoneyList(p.lentMoneyItems);
+    } else {
+      setLentMoneyList([{ id: `lent-${Date.now()}`, description: '', amount: 0 }]);
+    }
+
     if (p.others && p.others.length > 0) {
       setOthersList(p.others);
     } else {
@@ -604,6 +875,8 @@ export const BusinessPositionModule: React.FC = () => {
     setBankNote('');
     setLessAmount('');
     setLessNote('');
+    setDamagedSentList([{ id: `dmg-sent-${Date.now()}`, description: '', amount: 0 }]);
+    setLentMoneyList([{ id: `lent-${Date.now()}`, description: '', amount: 0 }]);
     setOthersList([{ id: `other-${Date.now()}`, description: '', amount: 0 }]);
     setOriginalInvestment('');
 
@@ -638,6 +911,8 @@ export const BusinessPositionModule: React.FC = () => {
       lessAdjustment: 0,
       lessAmount: 0,
       lessNote: '',
+      damagedSentItems: [],
+      lentMoneyItems: [],
       others: [],
       originalInvestment: 0,
       supplierPayables: 0,
@@ -741,26 +1016,39 @@ export const BusinessPositionModule: React.FC = () => {
     handleOpenPrintPreview('png');
   };
 
-  const printLineItems = useMemo(() => [
-    { id: 'stock', sl: '১', name: 'স্টক দ্রব্য (Stock)', desc: `বর্তমান মোট মজুদ (${totalStockUnits.toLocaleString()} একক)`, autoAmount: autoStockValuation, adjustment: parseFloat(stockAdjustment) || 0, finalAmount: effectiveStock, note: stockNote },
-    { id: 'damage', sl: '২', name: 'ড্যামেজ (Damage)', desc: `নষ্ট/ফেরত পণ্য (${totalDamageQty.toLocaleString()} পিস) — ড্যামেজ হিসাব সমন্বিত`, autoAmount: autoDamageTotal, adjustment: totalDamageAdjustment, finalAmount: effectiveDamage, note: damageNote },
-    { id: 'due', sl: '৩', name: 'বাকি (Due)', desc: `কাস্টমারদের নিকট বকেয়া (${customersWithDueCount} জন)`, autoAmount: autoDueTotal, adjustment: parseFloat(dueAdjustment) || 0, finalAmount: effectiveDue, note: dueNote },
-    { id: 'cash', sl: '৪', name: 'ক্যাশ (Cash)', desc: 'ব্যবসার ক্যাশ ব্যালেন্স', autoAmount: autoCashTotal, adjustment: parseFloat(cashAdjustment) || 0, finalAmount: effectiveCash, note: cashNote },
-    { id: 'undelivered', sl: '৫', name: 'আনডেলিভারি (Undelivered)', desc: 'অর্ডারকৃত কিন্তু অবিতরণকৃত মাল', autoAmount: 0, adjustment: effectiveUndelivered, finalAmount: effectiveUndelivered, note: undeliveredNote },
-    { id: 'campaign', sl: '৬', name: 'ক্যাম্পেইন (Campaign)', desc: 'মার্কেট ক্যাম্পেইন খরচ / তহবিল', autoAmount: 0, adjustment: effectiveCampaign, finalAmount: effectiveCampaign, note: campaignNote },
-    { id: 'appcash', sl: '৭', name: 'অ্যাপ ক্যাশ (App Cash)', desc: 'ডিজিটাল বা অনলাইন ওয়ালেট ক্যাশ', autoAmount: 0, adjustment: effectiveAppCash, finalAmount: effectiveAppCash, note: appCashNote },
-    { id: 'do', sl: '৮', name: 'ডিও (DO Balance)', desc: 'কোম্পানি ডেলিভারি অর্ডার অগ্রিম জমা', autoAmount: 0, adjustment: effectiveDO, finalAmount: effectiveDO, note: doNote },
-    { id: 'vehiclestock', sl: '৯', name: 'গাড়িতে মাল (Vehicle Stock)', desc: 'ডেলিভারি ভ্যানে থাকা স্টক', autoAmount: 0, adjustment: effectiveVehicleStock, finalAmount: effectiveVehicleStock, note: vehicleStockNote },
-    { id: 'bank', sl: '১০', name: 'ব্যাংক ব্যালেন্স (Bank)', desc: 'ব্যবসার ব্যাংক একাউন্ট স্থিতি', autoAmount: 0, adjustment: effectiveBank, finalAmount: effectiveBank, note: bankNote },
-    { id: 'less', sl: '১১', name: 'কোম্পানির লেস / ক্লেম (বকেয়া)', desc: 'কোম্পানি থেকে পাওনা লেস/ক্লেইম বাবদ বকেয়া দাবি', autoAmount: 0, adjustment: effectiveLess, finalAmount: effectiveLess, note: lessNote },
-    { id: 'others', sl: '১২', name: 'আদার্স (Others)', desc: `${othersList.length} টি অন্যান্য বিবিধ খাত`, autoAmount: 0, adjustment: totalOthersAmount, finalAmount: totalOthersAmount, note: othersList.map((o) => `${o.description}: ${o.amount}`).join(', ') },
-    ...customItems.filter((c) => c.type === 'asset').map((c, i) => ({
-      id: c.id, sl: `${13 + i}`, name: c.name, desc: 'অতিরিক্ত কাস্টম সম্পদ খাত', autoAmount: 0, adjustment: Number(c.amount) || 0, finalAmount: Number(c.amount) || 0, note: c.note,
-    })),
-  ], [
+  const printLineItems = useMemo(() => {
+    const activeDamagedSentRows = damagedSentList
+      .filter((r) => r.description.trim() !== '' || (Number(r.amount) || 0) !== 0)
+      .map((r) => ({ description: r.description.trim() || 'বিবরণ নেই', amount: Number(r.amount) || 0 }));
+    const activeLentMoneyRows = lentMoneyList
+      .filter((r) => r.description.trim() !== '' || (Number(r.amount) || 0) !== 0)
+      .map((r) => ({ description: r.description.trim() || 'বিবরণ নেই', amount: Number(r.amount) || 0 }));
+
+    return [
+      { id: 'stock', sl: '১', name: 'স্টক দ্রব্য (Stock)', desc: `বর্তমান মোট মজুদ (${totalStockUnits.toLocaleString()} একক)`, autoAmount: autoStockValuation, adjustment: parseFloat(stockAdjustment) || 0, finalAmount: effectiveStock, note: stockNote },
+      { id: 'damage', sl: '২', name: 'ড্যামেজ (Damage)', desc: `নষ্ট/ফেরত পণ্য (${totalDamageQty.toLocaleString()} পিস) — ড্যামেজ হিসাব সমন্বিত`, autoAmount: autoDamageTotal, adjustment: totalDamageAdjustment, finalAmount: effectiveDamage, note: damageNote },
+      { id: 'damaged-sent', sl: '৩', name: 'ড্যামেজ পাঠানো হয়েছে (কোম্পানির কাছে)', desc: `কোম্পানিতে পাঠানো ও ক্রেডিট/রিপ্লেসমেন্ট অপেক্ষমাণ (${activeDamagedSentRows.length}টি সারি)`, autoAmount: 0, adjustment: totalDamagedSent, finalAmount: totalDamagedSent, subRows: activeDamagedSentRows },
+      { id: 'due', sl: '৪', name: 'বাকি (Due)', desc: `কাস্টমারদের নিকট বকেয়া (${customersWithDueCount} জন)`, autoAmount: autoDueTotal, adjustment: parseFloat(dueAdjustment) || 0, finalAmount: effectiveDue, note: dueNote },
+      { id: 'lent-money', sl: '৫', name: 'ধার দেওয়া হয়েছে', desc: `ধার দেওয়া টাকা যা ফেরত পাওয়া বাকি (${activeLentMoneyRows.length}টি সারি)`, autoAmount: 0, adjustment: totalLentMoney, finalAmount: totalLentMoney, subRows: activeLentMoneyRows },
+      { id: 'cash', sl: '৬', name: 'ক্যাশ (Cash)', desc: 'ব্যবসার ক্যাশ ব্যালেন্স', autoAmount: autoCashTotal, adjustment: parseFloat(cashAdjustment) || 0, finalAmount: effectiveCash, note: cashNote },
+      { id: 'undelivered', sl: '৭', name: 'আনডেলিভারি (Undelivered)', desc: 'অর্ডারকৃত কিন্তু অবিতরণকৃত মাল', autoAmount: 0, adjustment: effectiveUndelivered, finalAmount: effectiveUndelivered, note: undeliveredNote },
+      { id: 'campaign', sl: '৮', name: 'ক্যাম্পেইন (Campaign)', desc: 'মার্কেট ক্যাম্পেইন খরচ / তহবিল', autoAmount: 0, adjustment: effectiveCampaign, finalAmount: effectiveCampaign, note: campaignNote },
+      { id: 'appcash', sl: '৯', name: 'অ্যাপ ক্যাশ (App Cash)', desc: 'ডিজিটাল বা অনলাইন ওয়ালেট ক্যাশ', autoAmount: 0, adjustment: effectiveAppCash, finalAmount: effectiveAppCash, note: appCashNote },
+      { id: 'do', sl: '১০', name: 'ডিও (DO Balance)', desc: 'কোম্পানি ডেলিভারি অর্ডার অগ্রিম জমা', autoAmount: 0, adjustment: effectiveDO, finalAmount: effectiveDO, note: doNote },
+      { id: 'vehiclestock', sl: '১১', name: 'গাড়িতে মাল (Vehicle Stock)', desc: 'ডেলিভারি ভ্যানে থাকা স্টক', autoAmount: 0, adjustment: effectiveVehicleStock, finalAmount: effectiveVehicleStock, note: vehicleStockNote },
+      { id: 'bank', sl: '১২', name: 'ব্যাংক ব্যালেন্স (Bank)', desc: 'ব্যবসার ব্যাংক একাউন্ট স্থিতি', autoAmount: 0, adjustment: effectiveBank, finalAmount: effectiveBank, note: bankNote },
+      { id: 'less', sl: '১৩', name: 'কোম্পানির লেস / ক্লেম (বকেয়া)', desc: 'কোম্পানি থেকে পাওনা লেস/ক্লেইম বাবদ বকেয়া দাবি', autoAmount: 0, adjustment: effectiveLess, finalAmount: effectiveLess, note: lessNote },
+      { id: 'others', sl: '১৪', name: 'আদার্স (Others)', desc: `${othersList.length} টি অন্যান্য বিবিধ খাত`, autoAmount: 0, adjustment: totalOthersAmount, finalAmount: totalOthersAmount, note: othersList.map((o) => `${o.description}: ${o.amount}`).join(', ') },
+      ...customItems.filter((c) => c.type === 'asset').map((c, i) => ({
+        id: c.id, sl: toBengaliDigits(15 + i), name: c.name, desc: 'অতিরিক্ত কাস্টম সম্পদ খাত', autoAmount: 0, adjustment: Number(c.amount) || 0, finalAmount: Number(c.amount) || 0, note: c.note,
+      })),
+    ];
+  }, [
     totalStockUnits, autoStockValuation, stockAdjustment, effectiveStock, stockNote,
     totalDamageQty, autoDamageTotal, totalDamageAdjustment, effectiveDamage, damageNote,
+    damagedSentList, totalDamagedSent,
     customersWithDueCount, autoDueTotal, dueAdjustment, effectiveDue, dueNote,
+    lentMoneyList, totalLentMoney,
     autoCashTotal, cashAdjustment, effectiveCash, cashNote,
     effectiveUndelivered, undeliveredNote,
     effectiveCampaign, campaignNote,
@@ -871,7 +1159,7 @@ export const BusinessPositionModule: React.FC = () => {
             </span>
           </div>
           <p className="mt-2 text-[11px] text-slate-500">
-            স্টক + ড্যামেজ + বাকি + ক্যাশ + অন্যান্য খাত + আদার্স
+            স্টক + ড্যামেজ + ড্যামেজ পাঠানো + বাকি + ধার দেওয়া + ক্যাশ + অন্যান্য খাত + আদার্স
           </p>
         </div>
 
@@ -1227,9 +1515,128 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 3: বাকি (Due) */}
+              {/* LINE ITEM 3: ড্যামেজ পাঠানো হয়েছে (কোম্পানির কাছে) */}
+              <tr className="bg-amber-50/40 border-t border-slate-200">
+                <td className="py-2.5 px-4 text-center font-bold text-amber-800">৩</td>
+                <td colSpan={3} className="py-2.5 px-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-100 text-amber-800 shrink-0 mt-0.5">
+                        <PackageCheck className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-900 text-sm">
+                            ড্যামেজ পাঠানো হয়েছে (কোম্পানির কাছে)
+                          </span>
+                          <span className="rounded-md bg-amber-100/80 px-2 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">
+                            {damagedSentList.length}টি এন্ট্রি
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          কোম্পানিতে পাঠানো ড্যামেজ পণ্যের মূল্য যার ক্রেডিট বা রিপ্লেসমেন্ট এখনো পাওয়া বাকি
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAddDamagedSent}
+                      className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition cursor-pointer"
+                      title="নতুন ড্যামেজ পাঠানো হয়েছে সারি যোগ করুন"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>+ যোগ করুন</span>
+                    </button>
+                  </div>
+                </td>
+                <td
+                  className={`py-2.5 px-4 text-right font-mono font-bold text-sm ${
+                    totalDamagedSent < 0 ? 'text-rose-600' : 'text-indigo-800'
+                  }`}
+                >
+                  {totalDamagedSent < 0 ? '-' : ''}
+                  {currency} {Math.abs(totalDamagedSent).toLocaleString()}
+                </td>
+              </tr>
+
+              {damagedSentList.map((row, idx) => {
+                const rowAmt = Number(row.amount) || 0;
+                return (
+                  <tr key={row.id} className="bg-amber-50/15 hover:bg-amber-50/35 transition-colors">
+                    <td className="py-2 px-4 text-center text-slate-400 font-mono text-[11px]">
+                      ৩.{idx + 1}
+                    </td>
+                    <td className="py-2 px-3" colSpan={2}>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-500 font-medium shrink-0">বিবরণ:</span>
+                        <input
+                          type="text"
+                          value={row.description}
+                          onChange={(e) => handleUpdateDamagedSentDesc(row.id, e.target.value)}
+                          placeholder="যেমন: কোম্পানির নাম / চালান নং (ঐচ্ছিক)"
+                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-hidden"
+                        />
+                      </div>
+                    </td>
+                    <td className="py-2 px-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-500 font-medium shrink-0">টাকা:</span>
+                        <CommaAmountInput
+                          value={rowAmt}
+                          onChange={(num) => handleUpdateDamagedSentAmount(row.id, num)}
+                          ariaLabel={`ড্যামেজ পাঠানো হয়েছে টাকা ${idx + 1}`}
+                        />
+                        {damagedSentList.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRequestRemoveDamagedSent(row)}
+                            className="p-1 rounded text-rose-500 hover:bg-rose-50 hover:text-rose-700 transition cursor-pointer"
+                            title="এই সারি মুছে ফেলুন"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td
+                      className={`py-2 px-4 text-right font-mono font-bold text-sm ${
+                        rowAmt < 0 ? 'text-rose-600' : 'text-emerald-700'
+                      }`}
+                    >
+                      {rowAmt < 0 ? '-' : ''}
+                      {currency} {Math.abs(rowAmt).toLocaleString()}
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {hasDamageAdjustmentHistory && sentToCompanyReferenceTotal > 0 && (
+                <tr className="bg-slate-50/70">
+                  <td></td>
+                  <td colSpan={4} className="py-1.5 px-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span>
+                        ড্যামেজ হিসাবে কোম্পানিতে পাঠানো সমন্বয়ের মোট:{' '}
+                        <strong className="font-mono text-slate-700">
+                          {currency} {sentToCompanyReferenceTotal.toLocaleString()}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleApplySentToCompanyReference}
+                        className="inline-flex items-center rounded-md border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
+                      >
+                        বসান
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              )}
+
+              {/* LINE ITEM 4: বাকি (Due) */}
               <tr className="hover:bg-slate-50/50 transition-colors">
-                <td className="py-3 px-4 text-center font-bold text-slate-400">৩</td>
+                <td className="py-3 px-4 text-center font-bold text-slate-400">৪</td>
                 <td className="py-3 px-3">
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-100 text-indigo-800 shrink-0 mt-0.5">
@@ -1314,9 +1721,103 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 4: ক্যাশ (Cash) */}
+              {/* LINE ITEM 5: ধার দেওয়া হয়েছে */}
+              <tr className="bg-sky-50/40 border-t border-slate-200">
+                <td className="py-2.5 px-4 text-center font-bold text-sky-800">৫</td>
+                <td colSpan={3} className="py-2.5 px-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-100 text-sky-800 shrink-0 mt-0.5">
+                        <HandCoins className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-900 text-sm">ধার দেওয়া হয়েছে</span>
+                          <span className="rounded-md bg-sky-100/80 px-2 py-0.5 text-[10px] font-bold text-sky-800 border border-sky-200">
+                            {lentMoneyList.length}টি এন্ট্রি
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          ব্যক্তিগত বা ব্যবসায়িকভাবে ধার দেওয়া টাকা যা এখনো ফেরত পাওয়া বাকি
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAddLentMoney}
+                      className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition cursor-pointer"
+                      title="নতুন ধার দেওয়া হয়েছে সারি যোগ করুন"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>+ যোগ করুন</span>
+                    </button>
+                  </div>
+                </td>
+                <td
+                  className={`py-2.5 px-4 text-right font-mono font-bold text-sm ${
+                    totalLentMoney < 0 ? 'text-rose-600' : 'text-indigo-800'
+                  }`}
+                >
+                  {totalLentMoney < 0 ? '-' : ''}
+                  {currency} {Math.abs(totalLentMoney).toLocaleString()}
+                </td>
+              </tr>
+
+              {lentMoneyList.map((row, idx) => {
+                const rowAmt = Number(row.amount) || 0;
+                return (
+                  <tr key={row.id} className="bg-sky-50/15 hover:bg-sky-50/35 transition-colors">
+                    <td className="py-2 px-4 text-center text-slate-400 font-mono text-[11px]">
+                      ৫.{idx + 1}
+                    </td>
+                    <td className="py-2 px-3" colSpan={2}>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-500 font-medium shrink-0">বিবরণ:</span>
+                        <input
+                          type="text"
+                          value={row.description}
+                          onChange={(e) => handleUpdateLentMoneyDesc(row.id, e.target.value)}
+                          placeholder="যেমন: ব্যক্তির নাম / ধারের বিবরণ (ঐচ্ছিক)"
+                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-hidden"
+                        />
+                      </div>
+                    </td>
+                    <td className="py-2 px-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-500 font-medium shrink-0">টাকা:</span>
+                        <CommaAmountInput
+                          value={rowAmt}
+                          onChange={(num) => handleUpdateLentMoneyAmount(row.id, num)}
+                          ariaLabel={`ধার দেওয়া হয়েছে টাকা ${idx + 1}`}
+                        />
+                        {lentMoneyList.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRequestRemoveLentMoney(row)}
+                            className="p-1 rounded text-rose-500 hover:bg-rose-50 hover:text-rose-700 transition cursor-pointer"
+                            title="এই সারি মুছে ফেলুন"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td
+                      className={`py-2 px-4 text-right font-mono font-bold text-sm ${
+                        rowAmt < 0 ? 'text-rose-600' : 'text-emerald-700'
+                      }`}
+                    >
+                      {rowAmt < 0 ? '-' : ''}
+                      {currency} {Math.abs(rowAmt).toLocaleString()}
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {/* LINE ITEM 6: ক্যাশ (Cash) */}
               <tr className="hover:bg-slate-50/50 transition-colors">
-                <td className="py-3 px-4 text-center font-bold text-slate-400">৪</td>
+                <td className="py-3 px-4 text-center font-bold text-slate-400">৬</td>
                 <td className="py-3 px-3">
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-800 shrink-0 mt-0.5">
@@ -1408,9 +1909,9 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 5: আনডেলিভারি (Undelivered) */}
+              {/* LINE ITEM 7: আনডেলিভারি (Undelivered) */}
               <tr className="hover:bg-slate-50/50 transition-colors">
-                <td className="py-3 px-4 text-center font-bold text-slate-400">৫</td>
+                <td className="py-3 px-4 text-center font-bold text-slate-400">৭</td>
                 <td className="py-3 px-3">
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-100 text-cyan-800 shrink-0 mt-0.5">
@@ -1453,9 +1954,9 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 6: ক্যাম্পেইন (Campaign) */}
+              {/* LINE ITEM 8: ক্যাম্পেইন (Campaign) */}
               <tr className="hover:bg-slate-50/50 transition-colors">
-                <td className="py-3 px-4 text-center font-bold text-slate-400">৬</td>
+                <td className="py-3 px-4 text-center font-bold text-slate-400">৮</td>
                 <td className="py-3 px-3">
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-100 text-violet-800 shrink-0 mt-0.5">
@@ -1498,9 +1999,9 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 7: অ্যাপ ক্যাশ (App Cash) */}
+              {/* LINE ITEM 9: অ্যাপ ক্যাশ (App Cash) */}
               <tr className="hover:bg-slate-50/50 transition-colors">
-                <td className="py-3 px-4 text-center font-bold text-slate-400">৭</td>
+                <td className="py-3 px-4 text-center font-bold text-slate-400">৯</td>
                 <td className="py-3 px-3">
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-pink-100 text-pink-800 shrink-0 mt-0.5">
@@ -1543,9 +2044,9 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 8: ডিও (DO / Delivery Order) */}
+              {/* LINE ITEM 10: ডিও (DO / Delivery Order) */}
               <tr className="hover:bg-slate-50/50 transition-colors">
-                <td className="py-3 px-4 text-center font-bold text-slate-400">৮</td>
+                <td className="py-3 px-4 text-center font-bold text-slate-400">১০</td>
                 <td className="py-3 px-3">
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-100 text-orange-800 shrink-0 mt-0.5">
@@ -1588,9 +2089,9 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 9: গাড়িতে (Stock in Vehicle / Van) */}
+              {/* LINE ITEM 11: গাড়িতে (Stock in Vehicle / Van) */}
               <tr className="hover:bg-slate-50/50 transition-colors">
-                <td className="py-3 px-4 text-center font-bold text-slate-400">৯</td>
+                <td className="py-3 px-4 text-center font-bold text-slate-400">১১</td>
                 <td className="py-3 px-3">
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-100 text-sky-800 shrink-0 mt-0.5">
@@ -1633,9 +2134,9 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 10: ব্যাংক জমা (Bank Balance) */}
+              {/* LINE ITEM 12: ব্যাংক জমা (Bank Balance) */}
               <tr className="hover:bg-slate-50/50 transition-colors">
-                <td className="py-3 px-4 text-center font-bold text-slate-400">১০</td>
+                <td className="py-3 px-4 text-center font-bold text-slate-400">১২</td>
                 <td className="py-3 px-3">
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 text-blue-800 shrink-0 mt-0.5">
@@ -1678,9 +2179,9 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 11: কোম্পানির লেস / ক্লেম (বকেয়া) */}
+              {/* LINE ITEM 13: কোম্পানির লেস / ক্লেম (বকেয়া) */}
               <tr className="hover:bg-slate-50/50 transition-colors">
-                <td className="py-3 px-4 text-center font-bold text-slate-400">১১</td>
+                <td className="py-3 px-4 text-center font-bold text-slate-400">১৩</td>
                 <td className="py-3 px-3">
                   <div className="flex items-start gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-100 text-teal-800 shrink-0 mt-0.5">
@@ -1726,9 +2227,9 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 12: "আদার্স" (OTHERS) SECTION */}
+              {/* LINE ITEM 14: "আদার্স" (OTHERS) SECTION */}
               <tr className="bg-slate-50/90 border-t-2 border-slate-200">
-                <td className="py-2.5 px-4 text-center font-bold text-indigo-700">১২</td>
+                <td className="py-2.5 px-4 text-center font-bold text-indigo-700">১৪</td>
                 <td colSpan={3} className="py-2.5 px-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -1762,7 +2263,7 @@ export const BusinessPositionModule: React.FC = () => {
               {othersList.map((other, oIdx) => (
                 <tr key={other.id} className="bg-indigo-50/20 hover:bg-indigo-50/40 transition-colors">
                   <td className="py-2.5 px-4 text-center text-slate-400 font-mono text-[11px]">
-                    ১২.{oIdx + 1}
+                    ১৪.{oIdx + 1}
                   </td>
                   <td className="py-2.5 px-3" colSpan={2}>
                     <div className="flex items-center gap-2">
@@ -1845,7 +2346,7 @@ export const BusinessPositionModule: React.FC = () => {
                 <td colSpan={4} className="py-3.5 px-4 text-right text-sm">
                   সর্বমোট (Total Position):
                   <span className="block text-[11px] font-normal text-slate-300">
-                    স্টক + ড্যামেজ + বাকি + ক্যাশ + আনডেলিভারি + ক্যাম্পেইন + অ্যাপ ক্যাশ + ডিও + গাড়িতে + ব্যাংক + কোম্পানি লেইস + আদার্স
+                    স্টক + ড্যামেজ + ড্যামেজ পাঠানো + বাকি + ধার দেওয়া + ক্যাশ + আনডেলিভারি + ক্যাম্পেইন + অ্যাপ ক্যাশ + ডিও + গাড়িতে + ব্যাংক + কোম্পানি লেইস + আদার্স
                   </span>
                 </td>
                 <td className="py-3.5 px-4 text-right font-mono text-lg text-emerald-400">
@@ -2143,6 +2644,47 @@ export const BusinessPositionModule: React.FC = () => {
         onSuccess={handleConfirmReset}
         onClose={() => setIsResetPinOpen(false)}
       />
+
+      {/* Simple Confirmation Modal (no PIN) for deleting a row or adding from reference hint */}
+      {confirmAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 font-bengali">{confirmAction.title}</h3>
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-5 text-xs text-slate-700 leading-relaxed font-bengali">
+              {confirmAction.message}
+            </div>
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                onClick={confirmAction.onConfirm}
+                className={`rounded-lg px-4 py-1.5 text-xs font-bold text-white cursor-pointer ${
+                  confirmAction.variant === 'danger'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-indigo-600 hover:bg-indigo-700'
+                }`}
+              >
+                {confirmAction.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Business Position Print & Export Preview Modal */}
       <BusinessPositionPrintPreviewModal
