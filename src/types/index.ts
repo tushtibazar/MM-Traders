@@ -258,6 +258,8 @@ export interface BusinessPositionSettings {
   vehicleStockNote?: string;
   damagedSentItems?: OtherPositionItem[];
   lentMoneyItems?: OtherPositionItem[];
+  lessReceivedItems?: OtherPositionItem[];
+  lessReceivedMode?: 'add' | 'subtract';
   others?: OtherPositionItem[];
   originalInvestment?: number;
   supplierPayables?: number;

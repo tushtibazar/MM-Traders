@@ -36,6 +36,7 @@ import {
   FileDown,
   PackageCheck,
   HandCoins,
+  BadgeCheck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { BusinessPositionSettings, CustomPositionItem, OtherPositionItem } from '../../types';
@@ -266,6 +267,16 @@ export const BusinessPositionModule: React.FC = () => {
       : [{ id: `lent-${Date.now()}`, description: '', amount: 0 }]
   );
 
+  const [lessReceivedList, setLessReceivedList] = useState<OtherPositionItem[]>(
+    savedPos?.lessReceivedItems && savedPos.lessReceivedItems.length > 0
+      ? savedPos.lessReceivedItems
+      : [{ id: `less-rec-${Date.now()}`, description: '', amount: 0 }]
+  );
+  const [lessReceivedMode, setLessReceivedMode] = useState<'add' | 'subtract'>(
+    savedPos?.lessReceivedMode === 'subtract' ? 'subtract' : 'add'
+  );
+  const [showLessReceivedNote, setShowLessReceivedNote] = useState<boolean>(true);
+
   const [othersList, setOthersList] = useState<OtherPositionItem[]>(
     savedPos?.others && savedPos.others.length > 0
       ? savedPos.others
@@ -358,6 +369,13 @@ export const BusinessPositionModule: React.FC = () => {
       } else {
         setLentMoneyList([{ id: `lent-${Date.now()}`, description: '', amount: 0 }]);
       }
+
+      if (p.lessReceivedItems && p.lessReceivedItems.length > 0) {
+        setLessReceivedList(p.lessReceivedItems);
+      } else {
+        setLessReceivedList([{ id: `less-rec-${Date.now()}`, description: '', amount: 0 }]);
+      }
+      setLessReceivedMode(p.lessReceivedMode === 'subtract' ? 'subtract' : 'add');
 
       if (p.others && p.others.length > 0) {
         setOthersList(p.others);
@@ -459,6 +477,26 @@ export const BusinessPositionModule: React.FC = () => {
     return lentMoneyList.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
   }, [lentMoneyList]);
 
+  // "লেস প্রাপ্তি" total & signed impact based on যোগ (+) / বিয়োগ (−) switch
+  const totalLessReceived = useMemo(() => {
+    return lessReceivedList.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+  }, [lessReceivedList]);
+
+  const signedLessReceived = lessReceivedMode === 'subtract' ? -totalLessReceived : totalLessReceived;
+
+  // Active (not voided) "লেস জমা / নিষ্পত্তি" settlements total from লেস হিসাব page
+  const hasLessSettlementsData = Array.isArray(db.lessSettlements);
+  const lessSettlementReferenceTotal = useMemo(() => {
+    if (!Array.isArray(db.lessSettlements)) return 0;
+    const rawSum = db.lessSettlements
+      .filter((s) => {
+        const st = (s as { status?: string }).status;
+        return st !== 'void' && st !== 'voided';
+      })
+      .reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
+    return Math.round(rawSum * 100) / 100;
+  }, [db.lessSettlements]);
+
   // Active (not voided) "কোম্পানিতে পাঠানো" adjustments total from ড্যামেজ হিসাব (shown as positive reference)
   const hasDamageAdjustmentHistory = Array.isArray(db.damageAdjustments);
   const sentToCompanyReferenceTotal = useMemo(() => {
@@ -482,7 +520,7 @@ export const BusinessPositionModule: React.FC = () => {
   }, [customItems]);
 
   // সর্বমোট (TOTAL POSITION) CALCULATION
-  // Sums: স্টক দ্রব্য + ড্যামেজ + ড্যামেজ পাঠানো হয়েছে + বাকি + ধার দেওয়া হয়েছে + ক্যাশ + আনডেলিভারি + ক্যাম্পেইন + অ্যাপ ক্যাশ + ডিও + গাড়িতে + ব্যাংক + কোম্পানি লেইস + আদার্স + any custom items
+  // Sums: স্টক দ্রব্য + ড্যামেজ + ড্যামেজ পাঠানো হয়েছে + বাকি + ধার দেওয়া হয়েছে + ক্যাশ + আনডেলিভারি + ক্যাম্পেইন + অ্যাপ ক্যাশ + ডিও + গাড়িতে + ব্যাংক + কোম্পানি লেইস + (± লেস প্রাপ্তি) + আদার্স + any custom items
   const totalPosition = useMemo(() => {
     return (
       effectiveStock +
@@ -498,6 +536,7 @@ export const BusinessPositionModule: React.FC = () => {
       effectiveVehicleStock +
       effectiveBank +
       effectiveLess +
+      signedLessReceived +
       totalOthersAmount +
       customAssetsTotal
     );
@@ -515,6 +554,7 @@ export const BusinessPositionModule: React.FC = () => {
     effectiveVehicleStock,
     effectiveBank,
     effectiveLess,
+    signedLessReceived,
     totalOthersAmount,
     customAssetsTotal,
   ]);
@@ -649,6 +689,80 @@ export const BusinessPositionModule: React.FC = () => {
     });
   };
 
+  // LESS RECEIVED LIST HANDLERS ("লেস প্রাপ্তি")
+  const handleAddLessReceived = () => {
+    setLessReceivedList((prev) => [
+      ...prev,
+      { id: `less-rec-${Date.now()}-${Math.random()}`, description: '', amount: 0 },
+    ]);
+  };
+
+  const handleUpdateLessReceivedDesc = (id: string, description: string) => {
+    setLessReceivedList((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, description } : item))
+    );
+  };
+
+  const handleUpdateLessReceivedAmount = (id: string, amount: number) => {
+    setLessReceivedList((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, amount } : item))
+    );
+  };
+
+  const handleRequestRemoveLessReceived = (item: OtherPositionItem) => {
+    if (lessReceivedList.length <= 1) return;
+    setConfirmAction({
+      title: 'সারি মুছে ফেলুন',
+      message: `আপনি কি "লেস প্রাপ্তি" থেকে "${item.description.trim() || 'এই সারি'}" (${currency} ${Math.abs(Number(item.amount) || 0).toLocaleString()}) মুছে ফেলতে চান?`,
+      confirmLabel: 'হ্যাঁ, মুছে ফেলুন',
+      variant: 'danger',
+      onConfirm: () => {
+        setLessReceivedList((prev) => {
+          const filtered = prev.filter((it) => it.id !== item.id);
+          return filtered.length > 0
+            ? filtered
+            : [{ id: `less-rec-${Date.now()}`, description: '', amount: 0 }];
+        });
+        setConfirmAction(null);
+      },
+    });
+  };
+
+  const applyLessSettlementRow = () => {
+    const newRow: OtherPositionItem = {
+      id: `less-rec-${Date.now()}-${Math.random()}`,
+      description: 'লেস হিসাব থেকে',
+      amount: lessSettlementReferenceTotal,
+    };
+    setLessReceivedList((prev) => {
+      const nonEmpty = prev.filter(
+        (r) => r.description.trim() !== '' || (Number(r.amount) || 0) !== 0
+      );
+      return nonEmpty.length > 0 ? [...nonEmpty, newRow] : [newRow];
+    });
+  };
+
+  const handleApplyLessSettlementReference = () => {
+    if (lessSettlementReferenceTotal <= 0) return;
+    const hasExistingValues = lessReceivedList.some(
+      (r) => r.description.trim() !== '' || (Number(r.amount) || 0) !== 0
+    );
+    if (hasExistingValues) {
+      setConfirmAction({
+        title: 'নতুন সারি যোগ নিশ্চিতকরণ',
+        message: `"লেস প্রাপ্তি" তালিকায় ইতিমধ্যে মান রয়েছে। বিদ্যমান সারিগুলো অক্ষত রেখে নতুন একটি সারিতে "লেস হিসাব থেকে" (${currency} ${lessSettlementReferenceTotal.toLocaleString()}) যোগ করতে চান?`,
+        confirmLabel: 'হ্যাঁ, যোগ করুন',
+        variant: 'primary',
+        onConfirm: () => {
+          applyLessSettlementRow();
+          setConfirmAction(null);
+        },
+      });
+    } else {
+      applyLessSettlementRow();
+    }
+  };
+
   // OTHERS LIST HANDLERS
   const handleAddOther = () => {
     setOthersList((prev) => [
@@ -719,6 +833,10 @@ export const BusinessPositionModule: React.FC = () => {
       lentMoneyItems: lentMoneyList.filter(
         (o) => o.description.trim() !== '' || (Number(o.amount) || 0) !== 0
       ),
+      lessReceivedItems: lessReceivedList.filter(
+        (o) => o.description.trim() !== '' || (Number(o.amount) || 0) !== 0
+      ),
+      lessReceivedMode,
       others: othersList.filter((o) => o.description.trim() !== '' || o.amount !== 0),
       originalInvestment: originalInvestment ? parseFloat(originalInvestment) : 0,
 
@@ -832,6 +950,13 @@ export const BusinessPositionModule: React.FC = () => {
       setLentMoneyList([{ id: `lent-${Date.now()}`, description: '', amount: 0 }]);
     }
 
+    if (p.lessReceivedItems && p.lessReceivedItems.length > 0) {
+      setLessReceivedList(p.lessReceivedItems);
+    } else {
+      setLessReceivedList([{ id: `less-rec-${Date.now()}`, description: '', amount: 0 }]);
+    }
+    setLessReceivedMode(p.lessReceivedMode === 'subtract' ? 'subtract' : 'add');
+
     if (p.others && p.others.length > 0) {
       setOthersList(p.others);
     } else {
@@ -877,6 +1002,8 @@ export const BusinessPositionModule: React.FC = () => {
     setLessNote('');
     setDamagedSentList([{ id: `dmg-sent-${Date.now()}`, description: '', amount: 0 }]);
     setLentMoneyList([{ id: `lent-${Date.now()}`, description: '', amount: 0 }]);
+    setLessReceivedList([{ id: `less-rec-${Date.now()}`, description: '', amount: 0 }]);
+    setLessReceivedMode('add');
     setOthersList([{ id: `other-${Date.now()}`, description: '', amount: 0 }]);
     setOriginalInvestment('');
 
@@ -913,6 +1040,8 @@ export const BusinessPositionModule: React.FC = () => {
       lessNote: '',
       damagedSentItems: [],
       lentMoneyItems: [],
+      lessReceivedItems: [],
+      lessReceivedMode: 'add',
       others: [],
       originalInvestment: 0,
       supplierPayables: 0,
@@ -1023,6 +1152,13 @@ export const BusinessPositionModule: React.FC = () => {
     const activeLentMoneyRows = lentMoneyList
       .filter((r) => r.description.trim() !== '' || (Number(r.amount) || 0) !== 0)
       .map((r) => ({ description: r.description.trim() || 'বিবরণ নেই', amount: Number(r.amount) || 0 }));
+    const activeLessReceivedRows = lessReceivedList
+      .filter((r) => r.description.trim() !== '' || (Number(r.amount) || 0) !== 0)
+      .map((r) => ({ description: r.description.trim() || 'বিবরণ নেই', amount: Number(r.amount) || 0 }));
+    const lessReceivedModeLabel =
+      lessReceivedMode === 'subtract'
+        ? 'বিয়োগ (−) • সর্বমোট থেকে বাদ যাচ্ছে'
+        : 'যোগ (+) • সর্বমোটে যোগ হচ্ছে';
 
     return [
       { id: 'stock', sl: '১', name: 'স্টক দ্রব্য (Stock)', desc: `বর্তমান মোট মজুদ (${totalStockUnits.toLocaleString()} একক)`, autoAmount: autoStockValuation, adjustment: parseFloat(stockAdjustment) || 0, finalAmount: effectiveStock, note: stockNote },
@@ -1038,9 +1174,10 @@ export const BusinessPositionModule: React.FC = () => {
       { id: 'vehiclestock', sl: '১১', name: 'গাড়িতে মাল (Vehicle Stock)', desc: 'ডেলিভারি ভ্যানে থাকা স্টক', autoAmount: 0, adjustment: effectiveVehicleStock, finalAmount: effectiveVehicleStock, note: vehicleStockNote },
       { id: 'bank', sl: '১২', name: 'ব্যাংক ব্যালেন্স (Bank)', desc: 'ব্যবসার ব্যাংক একাউন্ট স্থিতি', autoAmount: 0, adjustment: effectiveBank, finalAmount: effectiveBank, note: bankNote },
       { id: 'less', sl: '১৩', name: 'কোম্পানির লেস / ক্লেম (বকেয়া)', desc: 'কোম্পানি থেকে পাওনা লেস/ক্লেইম বাবদ বকেয়া দাবি', autoAmount: 0, adjustment: effectiveLess, finalAmount: effectiveLess, note: lessNote },
-      { id: 'others', sl: '১৪', name: 'আদার্স (Others)', desc: `${othersList.length} টি অন্যান্য বিবিধ খাত`, autoAmount: 0, adjustment: totalOthersAmount, finalAmount: totalOthersAmount, note: othersList.map((o) => `${o.description}: ${o.amount}`).join(', ') },
+      { id: 'less-received', sl: '১৪', name: 'লেস প্রাপ্তি', desc: `কোম্পানি থেকে প্রাপ্ত লেস (${activeLessReceivedRows.length}টি সারি, উপ-মোট: ${totalLessReceived < 0 ? '-' : ''}${currency} ${Math.abs(totalLessReceived).toLocaleString()})`, autoAmount: 0, adjustment: signedLessReceived, finalAmount: signedLessReceived, note: lessReceivedModeLabel, subRows: activeLessReceivedRows },
+      { id: 'others', sl: '১৫', name: 'আদার্স (Others)', desc: `${othersList.length} টি অন্যান্য বিবিধ খাত`, autoAmount: 0, adjustment: totalOthersAmount, finalAmount: totalOthersAmount, note: othersList.map((o) => `${o.description}: ${o.amount}`).join(', ') },
       ...customItems.filter((c) => c.type === 'asset').map((c, i) => ({
-        id: c.id, sl: toBengaliDigits(15 + i), name: c.name, desc: 'অতিরিক্ত কাস্টম সম্পদ খাত', autoAmount: 0, adjustment: Number(c.amount) || 0, finalAmount: Number(c.amount) || 0, note: c.note,
+        id: c.id, sl: toBengaliDigits(16 + i), name: c.name, desc: 'অতিরিক্ত কাস্টম সম্পদ খাত', autoAmount: 0, adjustment: Number(c.amount) || 0, finalAmount: Number(c.amount) || 0, note: c.note,
       })),
     ];
   }, [
@@ -1057,6 +1194,7 @@ export const BusinessPositionModule: React.FC = () => {
     effectiveVehicleStock, vehicleStockNote,
     effectiveBank, bankNote,
     effectiveLess, lessNote,
+    lessReceivedList, lessReceivedMode, totalLessReceived, signedLessReceived, currency,
     othersList, totalOthersAmount,
     customItems,
   ]);
@@ -1159,7 +1297,7 @@ export const BusinessPositionModule: React.FC = () => {
             </span>
           </div>
           <p className="mt-2 text-[11px] text-slate-500">
-            স্টক + ড্যামেজ + ড্যামেজ পাঠানো + বাকি + ধার দেওয়া + ক্যাশ + অন্যান্য খাত + আদার্স
+            স্টক + ড্যামেজ + ড্যামেজ পাঠানো + বাকি + ধার দেওয়া + ক্যাশ + অন্যান্য খাত ± লেস প্রাপ্তি + আদার্স
           </p>
         </div>
 
@@ -2227,9 +2365,200 @@ export const BusinessPositionModule: React.FC = () => {
                 </td>
               </tr>
 
-              {/* LINE ITEM 14: "আদার্স" (OTHERS) SECTION */}
+              {/* LINE ITEM 14: লেস প্রাপ্তি (Less Received) */}
+              <tr className="bg-teal-50/40 border-t border-slate-200">
+                <td className="py-2.5 px-4 text-center font-bold text-teal-800">১৪</td>
+                <td colSpan={3} className="py-2.5 px-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-100 text-teal-800 shrink-0 mt-0.5">
+                        <BadgeCheck className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900 text-sm">লেস প্রাপ্তি</span>
+                          <span className="rounded-md bg-teal-100/80 px-2 py-0.5 text-[10px] font-bold text-teal-800 border border-teal-200">
+                            {lessReceivedList.length}টি এন্ট্রি
+                          </span>
+                          {/* যোগ (+) | বিয়োগ (−) switch */}
+                          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px]">
+                            <span className="font-semibold text-slate-600">সর্বমোটে:</span>
+                            <div className="inline-flex rounded-md bg-slate-100 p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setLessReceivedMode('add')}
+                                className={`px-2 py-0.5 rounded text-[11px] font-bold transition cursor-pointer ${
+                                  lessReceivedMode === 'add'
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                যোগ (+)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setLessReceivedMode('subtract')}
+                                className={`px-2 py-0.5 rounded text-[11px] font-bold transition cursor-pointer ${
+                                  lessReceivedMode === 'subtract'
+                                    ? 'bg-rose-600 text-white shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                বিয়োগ (−)
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          কোম্পানি থেকে প্রাপ্ত লেস বা সমন্বয় টাকা (ম্যানুয়াল এন্ট্রি)
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAddLessReceived}
+                      className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition cursor-pointer"
+                      title="নতুন লেস প্রাপ্তি সারি যোগ করুন"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>+ যোগ করুন</span>
+                    </button>
+                  </div>
+                </td>
+                <td className="py-2.5 px-4 text-right">
+                  <div className="flex flex-col items-end gap-0.5">
+                    <span
+                      className={`font-mono font-bold text-sm ${
+                        totalLessReceived < 0
+                          ? 'text-rose-600'
+                          : lessReceivedMode === 'subtract'
+                          ? 'text-rose-700'
+                          : 'text-indigo-800'
+                      }`}
+                    >
+                      {totalLessReceived < 0 ? '-' : ''}
+                      {currency} {Math.abs(totalLessReceived).toLocaleString()}
+                    </span>
+                    <span
+                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                        lessReceivedMode === 'subtract'
+                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      }`}
+                    >
+                      {lessReceivedMode === 'subtract'
+                        ? 'সর্বমোট থেকে বাদ যাচ্ছে'
+                        : 'সর্বমোটে যোগ হচ্ছে'}
+                    </span>
+                  </div>
+                </td>
+              </tr>
+
+              {lessReceivedList.map((row, idx) => {
+                const rowAmt = Number(row.amount) || 0;
+                return (
+                  <tr key={row.id} className="bg-teal-50/15 hover:bg-teal-50/35 transition-colors">
+                    <td className="py-2 px-4 text-center text-slate-400 font-mono text-[11px]">
+                      ১৪.{idx + 1}
+                    </td>
+                    <td className="py-2 px-3" colSpan={2}>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-500 font-medium shrink-0">বিবরণ:</span>
+                        <input
+                          type="text"
+                          value={row.description}
+                          onChange={(e) => handleUpdateLessReceivedDesc(row.id, e.target.value)}
+                          placeholder="যেমন: কোম্পানির নাম / রেফারেন্স (ঐচ্ছিক)"
+                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-hidden"
+                        />
+                      </div>
+                    </td>
+                    <td className="py-2 px-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-500 font-medium shrink-0">টাকা:</span>
+                        <CommaAmountInput
+                          value={rowAmt}
+                          onChange={(num) => handleUpdateLessReceivedAmount(row.id, num)}
+                          ariaLabel={`লেস প্রাপ্তি টাকা ${idx + 1}`}
+                        />
+                        {lessReceivedList.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRequestRemoveLessReceived(row)}
+                            className="p-1 rounded text-rose-500 hover:bg-rose-50 hover:text-rose-700 transition cursor-pointer"
+                            title="এই সারি মুছে ফেলুন"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td
+                      className={`py-2 px-4 text-right font-mono font-bold text-sm ${
+                        rowAmt < 0 ? 'text-rose-600' : 'text-emerald-700'
+                      }`}
+                    >
+                      {rowAmt < 0 ? '-' : ''}
+                      {currency} {Math.abs(rowAmt).toLocaleString()}
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {/* Collapsible grey note under লেস প্রাপ্তি */}
+              <tr className="bg-slate-50/70">
+                <td></td>
+                <td colSpan={4} className="py-1.5 px-3">
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowLessReceivedNote((prev) => !prev)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
+                    >
+                      <span>দ্বিগুণ হিসাব সতর্কতা নোট</span>
+                      {showLessReceivedNote ? (
+                        <ChevronUp className="h-3 w-3" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3" />
+                      )}
+                    </button>
+                    {showLessReceivedNote && (
+                      <p className="text-[11px] text-slate-500 leading-snug">
+                        যে টাকা ক্যাশে বা অন্য কোনো লাইনে আগেই ধরা হয়েছে সেটা এখানে আবার লিখবেন না, নইলে দ্বিগুণ গোনা হবে।
+                      </p>
+                    )}
+                  </div>
+                </td>
+              </tr>
+
+              {/* Optional reference hint from লেস হিসাব settlements */}
+              {hasLessSettlementsData && lessSettlementReferenceTotal > 0 && (
+                <tr className="bg-slate-50/70">
+                  <td></td>
+                  <td colSpan={4} className="py-1.5 px-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span>
+                        লেস হিসাব পেজে মোট নিষ্পত্তি/জমা:{' '}
+                        <strong className="font-mono text-slate-700">
+                          {currency} {lessSettlementReferenceTotal.toLocaleString()}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleApplyLessSettlementReference}
+                        className="inline-flex items-center rounded-md border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
+                      >
+                        বসান
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              )}
+
+              {/* LINE ITEM 15: "আদার্স" (OTHERS) SECTION */}
               <tr className="bg-slate-50/90 border-t-2 border-slate-200">
-                <td className="py-2.5 px-4 text-center font-bold text-indigo-700">১৪</td>
+                <td className="py-2.5 px-4 text-center font-bold text-indigo-700">১৫</td>
                 <td colSpan={3} className="py-2.5 px-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -2263,7 +2592,7 @@ export const BusinessPositionModule: React.FC = () => {
               {othersList.map((other, oIdx) => (
                 <tr key={other.id} className="bg-indigo-50/20 hover:bg-indigo-50/40 transition-colors">
                   <td className="py-2.5 px-4 text-center text-slate-400 font-mono text-[11px]">
-                    ১৪.{oIdx + 1}
+                    ১৫.{oIdx + 1}
                   </td>
                   <td className="py-2.5 px-3" colSpan={2}>
                     <div className="flex items-center gap-2">
@@ -2346,7 +2675,7 @@ export const BusinessPositionModule: React.FC = () => {
                 <td colSpan={4} className="py-3.5 px-4 text-right text-sm">
                   সর্বমোট (Total Position):
                   <span className="block text-[11px] font-normal text-slate-300">
-                    স্টক + ড্যামেজ + ড্যামেজ পাঠানো + বাকি + ধার দেওয়া + ক্যাশ + আনডেলিভারি + ক্যাম্পেইন + অ্যাপ ক্যাশ + ডিও + গাড়িতে + ব্যাংক + কোম্পানি লেইস + আদার্স
+                    স্টক + ড্যামেজ + ড্যামেজ পাঠানো + বাকি + ধার দেওয়া + ক্যাশ + আনডেলিভারি + ক্যাম্পেইন + অ্যাপ ক্যাশ + ডিও + গাড়িতে + ব্যাংক + কোম্পানি লেইস ± লেস প্রাপ্তি + আদার্স
                   </span>
                 </td>
                 <td className="py-3.5 px-4 text-right font-mono text-lg text-emerald-400">

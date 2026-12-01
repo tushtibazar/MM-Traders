@@ -141,6 +141,11 @@ export const BusinessPositionPrintPreviewModal: React.FC<BusinessPositionPrintPr
                     <td className="py-1 px-2.5 text-[10px] text-slate-700 align-top max-w-[180px]">
                       {item.subRows && item.subRows.length > 0 ? (
                         <div className="space-y-0.5">
+                          {item.note && (
+                            <div className="text-[9px] font-semibold text-slate-500 border-b border-slate-200 pb-0.5">
+                              {item.note}
+                            </div>
+                          )}
                           {item.subRows.map((sub, sIdx) => (
                             <div key={sIdx} className="flex items-center justify-between gap-2 leading-tight">
                               <span className="truncate">{sub.description || 'বিবরণ নেই'}</span>
