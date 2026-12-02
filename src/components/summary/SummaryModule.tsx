@@ -644,7 +644,14 @@ export const SummaryModule: React.FC = () => {
                           {p.name}
                         </div>
                         {showReceivedDate && (
-                          <div className="mt-0.5 min-h-[15px] text-left text-[10.5px] leading-tight text-slate-500 truncate">
+                          <div
+                            className="mt-0.5 min-h-[15px] text-left text-[10.5px] leading-tight text-slate-500 truncate"
+                            title={
+                              receivedInfo
+                                ? `প্রাপ্তি: ${receivedInfo.formattedDate}${receivedInfo.isOpening ? ' (শুরু)' : ''}${receivedInfo.ageLabel ? ` ${receivedInfo.ageLabel}` : ''}`
+                                : undefined
+                            }
+                          >
                             {receivedInfo ? (
                               <>
                                 <span>

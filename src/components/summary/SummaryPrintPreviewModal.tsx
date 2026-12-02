@@ -4,7 +4,10 @@ import { BusinessSettings, Product } from '../../types';
 import { toBengaliDigits } from '../../utils/dateUtils';
 import { RouteDueItem } from '../../utils/dueUtils';
 import { buildA4PrintPageCss, resolvePrintMargins } from '../../utils/duePrintUtils';
-import { ProductLastReceivedInfo } from '../../utils/summaryReceivedDate';
+import {
+  fitReceivedDatePrintLine,
+  ProductLastReceivedInfo,
+} from '../../utils/summaryReceivedDate';
 
 interface SummaryPrintPreviewModalProps {
   isOpen: boolean;
@@ -489,16 +492,15 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
     const baseDateStr = receivedInfo
       ? `প্রাপ্তি: ${receivedInfo.formattedDate}${receivedInfo.isOpening ? ' (শুরু)' : ''}`
       : '';
-    const fullDateStr =
+    const fittedLine = receivedInfo
+      ? fitReceivedDatePrintLine(receivedInfo, nameColWidthMm)
+      : { text: '', fontPt: 7.5 };
+    const dateLineText = isInline ? baseDateStr : fittedLine.text;
+    const dateLineFontPt = isInline ? 7 : fittedLine.fontPt;
+    const fullTitleText =
       receivedInfo && receivedInfo.ageLabel
         ? `${baseDateStr} ${receivedInfo.ageLabel}`
         : baseDateStr;
-    const canShowAge =
-      !isInline &&
-      Boolean(receivedInfo?.ageLabel) &&
-      nameColWidthMm >= 41 &&
-      fullDateStr.length <= 36;
-    const dateLineText = receivedInfo ? (canShowAge ? fullDateStr : baseDateStr) : '';
 
     if (isInline) {
       return (
@@ -512,7 +514,7 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
             boxSizing: 'border-box',
             overflow: 'hidden',
           }}
-          title={dateLineText ? `${p.name} — ${dateLineText}` : p.name}
+          title={fullTitleText ? `${p.name} — ${fullTitleText}` : p.name}
         >
           <div
             style={{
@@ -570,7 +572,7 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
           boxSizing: 'border-box',
           overflow: 'hidden',
         }}
-        title={dateLineText ? `${p.name} — ${dateLineText}` : p.name}
+        title={fullTitleText ? `${p.name} — ${fullTitleText}` : p.name}
       >
         <div
           style={{
@@ -597,7 +599,7 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
           </div>
           <div
             style={{
-              fontSize: '7.5pt',
+              fontSize: `${dateLineFontPt}pt`,
               fontWeight: 'normal',
               color: '#64748b',
               whiteSpace: 'nowrap',
