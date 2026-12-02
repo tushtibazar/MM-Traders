@@ -3,6 +3,8 @@ import { UniversalPrintPreviewModal } from '../modals/UniversalPrintPreviewModal
 import { BusinessSettings, Product } from '../../types';
 import { toBengaliDigits } from '../../utils/dateUtils';
 import { RouteDueItem } from '../../utils/dueUtils';
+import { buildA4PrintPageCss, resolvePrintMargins } from '../../utils/duePrintUtils';
+import { ProductLastReceivedInfo } from '../../utils/summaryReceivedDate';
 
 interface SummaryPrintPreviewModalProps {
   isOpen: boolean;
@@ -17,6 +19,8 @@ interface SummaryPrintPreviewModalProps {
   routeCustomerCount?: number;
   routeTotalAmount?: number;
   initialAction?: 'png' | 'pdf' | null;
+  showReceivedDate?: boolean;
+  lastReceivedMap?: Map<string, ProductLastReceivedInfo>;
 }
 
 export const formatStockForSummary = (product: Product): string => {
@@ -287,6 +291,8 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
   routeCustomerCount = 0,
   routeTotalAmount = 0,
   initialAction = null,
+  showReceivedDate = false,
+  lastReceivedMap,
 }) => {
   // Checkbox states in control bar
   const [includeProducts, setIncludeProducts] = useState<boolean>(true);
@@ -312,16 +318,29 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
   const safeRouteDues = routeDues || [];
   const totalProducts = products.length;
 
+  // Settings-driven A4 portrait margins & shared page CSS
+  const margins = useMemo(
+    () => resolvePrintMargins(settings.printMargins),
+    [settings.printMargins]
+  );
+  const printPageCss = useMemo(
+    () => buildA4PrintPageCss(margins, 'summary-a4-page', 'portrait'),
+    [margins]
+  );
+
   // -------------------------------------------------------------
-  // BUDGET & LAYOUT CALCULATION (Fits on ONE A4 Page)
+  // BUDGET & LAYOUT CALCULATION (Fits on ONE A4 Page with real margins)
   // -------------------------------------------------------------
-  // Total printable page height = 269mm (271mm printable area minus 2mm safety)
-  const PAGE_HEIGHT_MM = 269;
+  const CONTENT_WIDTH_MM = Math.max(100, 210 - margins.left - margins.right);
+  // Real printable page height = 296mm - top - bottom - 2mm safety
+  const PAGE_HEIGHT_MM = Math.max(150, 296 - margins.top - margins.bottom - 2);
   const FIXED_HEADER_MM = 13.5; // Letterhead
   const FIXED_DATELINE_MM = 12.0; // Handwritten line (তারিখ, রুট, SR/DSR, গাড়ি নং)
   const FIXED_THEAD_MM = 7.0; // Product table thead
   const FIXED_FOOTER_MM = 5.0; // Footer
   const SEPARATOR_GAP_MM = 2.5; // Gap before dues block
+  const MIN_ROW_MM = 7.0;
+  const MAX_ROW_MM = 9.0;
 
   // Fixed overhead without route dues
   const FIXED_OVERHEAD_BASE_MM = FIXED_HEADER_MM + FIXED_DATELINE_MM + FIXED_THEAD_MM + FIXED_FOOTER_MM; // 37.5mm
@@ -346,37 +365,52 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
 
   // Available height for products table rows on Page 1
   const availForProductsP1 = PAGE_HEIGHT_MM - FIXED_OVERHEAD_BASE_MM - duesBlockHeightP1;
+  const rawRowHeightP1 = totalProducts > 0 ? availForProductsP1 / totalProducts : MAX_ROW_MM;
 
-  // Check if all products fit on Page 1 at min 7mm row height
-  const canFitAllProductsP1 = totalProducts === 0 || (totalProducts * 7.0 <= availForProductsP1);
+  // When date line is ON and <= 25 products need row height < 7mm to fit one page,
+  // keep them on Page 1 using inline date mode instead of splitting pages or growing rows.
+  const allowInlineP1Fallback =
+    Boolean(showReceivedDate) &&
+    rawRowHeightP1 < MIN_ROW_MM &&
+    totalProducts <= 25 &&
+    rawRowHeightP1 >= 5.5;
 
-  // Dynamic row height for products on Page 1 (clamped between 7.0mm and 9.0mm)
+  // Check if all products fit on Page 1
+  const canFitAllProductsP1 =
+    totalProducts === 0 ||
+    totalProducts * MIN_ROW_MM <= availForProductsP1 ||
+    allowInlineP1Fallback;
+
+  // Dynamic row height for products on Page 1 (clamped between 7.0mm and 9.0mm, or inline fallback)
   const p1RowHeightMm = useMemo(() => {
-    if (totalProducts === 0) return 9.0;
-    const raw = availForProductsP1 / totalProducts;
-    return Math.min(9.0, Math.max(7.0, raw));
-  }, [totalProducts, availForProductsP1]);
+    if (totalProducts === 0) return MAX_ROW_MM;
+    if (allowInlineP1Fallback) return Math.round(rawRowHeightP1 * 100) / 100;
+    return Math.min(MAX_ROW_MM, Math.max(MIN_ROW_MM, rawRowHeightP1));
+  }, [totalProducts, allowInlineP1Fallback, rawRowHeightP1]);
+
+  const p1UseInlineDate = Boolean(showReceivedDate) && p1RowHeightMm < MIN_ROW_MM;
 
   // Dynamic font size scaling between 9.5pt (at 7mm) and 11pt (at 9mm)
   const p1FontPt = useMemo(() => {
-    const t = Math.max(0, Math.min(1, (p1RowHeightMm - 7.0) / (9.0 - 7.0)));
+    const t = Math.max(0, Math.min(1, (p1RowHeightMm - MIN_ROW_MM) / (MAX_ROW_MM - MIN_ROW_MM)));
     return Math.round((9.5 + t * 1.5) * 10) / 10;
   }, [p1RowHeightMm]);
 
   // -------------------------------------------------------------
   // MULTI-PAGE FALLBACK (Only for unusually large datasets: > 33 products)
   // -------------------------------------------------------------
-  const { multiProductPages, multiRowHeightMm, multiFontPt } = useMemo(() => {
+  const { multiProductPages, multiRowHeightMm, multiFontPt, multiUseInlineDate } = useMemo(() => {
     if (canFitAllProductsP1 || !includeProducts) {
       return {
         multiProductPages: [products],
         multiRowHeightMm: p1RowHeightMm,
         multiFontPt: p1FontPt,
+        multiUseInlineDate: p1UseInlineDate,
       };
     }
 
-    const availSolo = PAGE_HEIGHT_MM - FIXED_OVERHEAD_BASE_MM; // ~231.5mm
-    const maxItemsPerPage = Math.floor(availSolo / 7.0); // ~33 items
+    const availSolo = PAGE_HEIGHT_MM - FIXED_OVERHEAD_BASE_MM;
+    const maxItemsPerPage = Math.max(1, Math.floor(availSolo / MIN_ROW_MM));
     const numPages = Math.ceil(totalProducts / maxItemsPerPage);
     const itemsPerPage = Math.ceil(totalProducts / numPages);
 
@@ -385,16 +419,199 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
       pages.push(products.slice(i, i + itemsPerPage));
     }
 
-    const rHeight = Math.min(9.0, Math.max(7.0, availSolo / itemsPerPage));
-    const t = Math.max(0, Math.min(1, (rHeight - 7.0) / (9.0 - 7.0)));
+    const rawSoloHeight = availSolo / itemsPerPage;
+    const allowInlineMulti =
+      Boolean(showReceivedDate) &&
+      rawSoloHeight < MIN_ROW_MM &&
+      itemsPerPage <= 25 &&
+      rawSoloHeight >= 5.5;
+    const rHeight = allowInlineMulti
+      ? Math.round(rawSoloHeight * 100) / 100
+      : Math.min(MAX_ROW_MM, Math.max(MIN_ROW_MM, rawSoloHeight));
+    const t = Math.max(0, Math.min(1, (rHeight - MIN_ROW_MM) / (MAX_ROW_MM - MIN_ROW_MM)));
     const fPt = Math.round((9.5 + t * 1.5) * 10) / 10;
 
     return {
       multiProductPages: pages,
       multiRowHeightMm: rHeight,
       multiFontPt: fPt,
+      multiUseInlineDate: Boolean(showReceivedDate) && rHeight < MIN_ROW_MM,
     };
-  }, [canFitAllProductsP1, includeProducts, products, totalProducts, p1RowHeightMm, p1FontPt]);
+  }, [
+    canFitAllProductsP1,
+    includeProducts,
+    products,
+    totalProducts,
+    p1RowHeightMm,
+    p1FontPt,
+    p1UseInlineDate,
+    PAGE_HEIGHT_MM,
+    FIXED_OVERHEAD_BASE_MM,
+    showReceivedDate,
+  ]);
+
+  const nameColWidthMm = CONTENT_WIDTH_MM * 0.27 - 3;
+
+  const renderProductNameCell = (
+    p: Product,
+    rowHeightMm: number,
+    baseFontPt: number,
+    isInline: boolean
+  ) => {
+    const nameFontPt = p.name.length > 18 ? Math.max(8.5, baseFontPt - 1.2) : baseFontPt;
+    const receivedInfo = showReceivedDate ? lastReceivedMap?.get(p.id) : undefined;
+
+    if (!showReceivedDate) {
+      return (
+        <td
+          style={{
+            width: '27%',
+            textAlign: 'left',
+            borderRight: '1px solid #cbd5e1',
+            fontSize: `${nameFontPt}pt`,
+            fontWeight: 'bold',
+            color: '#0f172a',
+            padding: '0 5px',
+            verticalAlign: 'middle',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            lineHeight: '1.15',
+            boxSizing: 'border-box',
+          }}
+          title={p.name}
+        >
+          {p.name}
+        </td>
+      );
+    }
+
+    const baseDateStr = receivedInfo
+      ? `প্রাপ্তি: ${receivedInfo.formattedDate}${receivedInfo.isOpening ? ' (শুরু)' : ''}`
+      : '';
+    const fullDateStr =
+      receivedInfo && receivedInfo.ageLabel
+        ? `${baseDateStr} ${receivedInfo.ageLabel}`
+        : baseDateStr;
+    const canShowAge =
+      !isInline &&
+      Boolean(receivedInfo?.ageLabel) &&
+      nameColWidthMm >= 41 &&
+      fullDateStr.length <= 36;
+    const dateLineText = receivedInfo ? (canShowAge ? fullDateStr : baseDateStr) : '';
+
+    if (isInline) {
+      return (
+        <td
+          style={{
+            width: '27%',
+            textAlign: 'left',
+            borderRight: '1px solid #cbd5e1',
+            padding: '0 5px',
+            verticalAlign: 'middle',
+            boxSizing: 'border-box',
+            overflow: 'hidden',
+          }}
+          title={dateLineText ? `${p.name} — ${dateLineText}` : p.name}
+        >
+          <div
+            style={{
+              height: `${Math.max(4.5, rowHeightMm - 0.5)}mm`,
+              maxHeight: `${Math.max(4.5, rowHeightMm - 0.5)}mm`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '4px',
+              overflow: 'hidden',
+            }}
+          >
+            <span
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: `${Math.min(9.5, nameFontPt)}pt`,
+                fontWeight: 'bold',
+                color: '#0f172a',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                lineHeight: '1.1',
+              }}
+            >
+              {p.name}
+            </span>
+            {dateLineText && (
+              <span
+                style={{
+                  flexShrink: 0,
+                  fontSize: '7pt',
+                  fontWeight: 'normal',
+                  color: '#64748b',
+                  whiteSpace: 'nowrap',
+                  lineHeight: '1.1',
+                }}
+              >
+                {dateLineText}
+              </span>
+            )}
+          </div>
+        </td>
+      );
+    }
+
+    return (
+      <td
+        style={{
+          width: '27%',
+          textAlign: 'left',
+          borderRight: '1px solid #cbd5e1',
+          padding: '0 5px',
+          verticalAlign: 'middle',
+          boxSizing: 'border-box',
+          overflow: 'hidden',
+        }}
+        title={dateLineText ? `${p.name} — ${dateLineText}` : p.name}
+      >
+        <div
+          style={{
+            height: `${Math.max(5.5, rowHeightMm - 0.5)}mm`,
+            maxHeight: `${Math.max(5.5, rowHeightMm - 0.5)}mm`,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            style={{
+              fontSize: `${Math.min(10, nameFontPt)}pt`,
+              fontWeight: 'bold',
+              color: '#0f172a',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              lineHeight: '1.05',
+            }}
+          >
+            {p.name}
+          </div>
+          <div
+            style={{
+              fontSize: '7.5pt',
+              fontWeight: 'normal',
+              color: '#64748b',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              lineHeight: '1.05',
+            }}
+          >
+            {dateLineText || '\u00A0'}
+          </div>
+        </div>
+      </td>
+    );
+  };
 
   // Total pages determination
   const totalPages = useMemo(() => {
@@ -483,63 +700,8 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
         </div>
       }
     >
-      {/* Scoped print CSS: Exact A4 portrait margins (12mm top, 10mm sides, 14mm bottom) */}
-      <style>{`
-        @page {
-          size: A4 portrait !important;
-          margin: 12mm 10mm 14mm 10mm !important;
-        }
-        @media print {
-          html, body {
-            margin: 0 !important;
-            padding: 0 !important;
-            background: #ffffff !important;
-            overflow: visible !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          .print-modal-overlay,
-          .print-preview-scroll {
-            padding: 0 !important;
-            margin: 0 !important;
-            background: transparent !important;
-            position: static !important;
-            overflow: visible !important;
-            display: block !important;
-          }
-          .printable-area {
-            padding: 0 !important;
-            margin: 0 !important;
-            width: 100% !important;
-            display: block !important;
-          }
-          .printable-a4-page {
-            width: 190mm !important;
-            max-width: 190mm !important;
-            height: 269mm !important;
-            min-height: 269mm !important;
-            max-height: 269mm !important;
-            padding: 0 !important;
-            margin: 0 auto !important;
-            box-sizing: border-box !important;
-            overflow: hidden !important;
-            page-break-after: always !important;
-            break-after: page !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
-            background: #ffffff !important;
-            box-shadow: none !important;
-            border: none !important;
-            display: flex !important;
-            flex-direction: column !important;
-            justify-content: space-between !important;
-          }
-          .printable-a4-page:last-child {
-            page-break-after: auto !important;
-            break-after: auto !important;
-          }
-        }
-      `}</style>
+      {/* Scoped print CSS driven by Settings margins */}
+      <style>{printPageCss}</style>
 
       {/* ============================================================= */}
       {/* SCENARIO 1: BOTH PRODUCTS & ROUTE DUES COMBINED ON PAGE 1    */}
@@ -551,11 +713,11 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
           <div
             className="printable-a4-page summary-a4-page bg-white text-slate-900 shadow-2xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between mb-8 print:mb-0"
             style={{
-              width: '190mm',
-              height: '269mm',
-              minHeight: '269mm',
-              maxHeight: '269mm',
-              padding: '0',
+              width: '210mm',
+              height: '296mm',
+              minHeight: '296mm',
+              maxHeight: '296mm',
+              padding: `${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm`,
               margin: '0 auto',
               boxSizing: 'border-box',
               overflow: 'hidden',
@@ -741,7 +903,6 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
                     const stockDisplay = formatStockForSummary(p);
                     const hasStock = (Number(p.currentStock) || 0) > 0;
                     const salePrice = Number(p.salePrice) || 0;
-                    const nameFontPt = p.name.length > 18 ? Math.max(8.5, p1FontPt - 1.2) : p1FontPt;
 
                     return (
                       <tr
@@ -773,26 +934,7 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
                         </td>
 
                         {/* প্রোডাক্টের নাম (27%) */}
-                        <td
-                          style={{
-                            width: '27%',
-                            textAlign: 'left',
-                            borderRight: '1px solid #cbd5e1',
-                            fontSize: `${nameFontPt}pt`,
-                            fontWeight: 'bold',
-                            color: '#0f172a',
-                            padding: '0 5px',
-                            verticalAlign: 'middle',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            lineHeight: '1.15',
-                            boxSizing: 'border-box',
-                          }}
-                          title={p.name}
-                        >
-                          {p.name}
-                        </td>
+                        {renderProductNameCell(p, p1RowHeightMm, p1FontPt, p1UseInlineDate)}
 
                         {/* মোট (12%) - empty bordered cell */}
                         <td
@@ -973,11 +1115,11 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
             <div
               className="printable-a4-page summary-a4-page bg-white text-slate-900 shadow-2xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between mb-8 print:mb-0"
               style={{
-                width: '190mm',
-                height: '269mm',
-                minHeight: '269mm',
-                maxHeight: '269mm',
-                padding: '0',
+                width: '210mm',
+                height: '296mm',
+                minHeight: '296mm',
+                maxHeight: '296mm',
+                padding: `${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm`,
                 margin: '0 auto',
                 boxSizing: 'border-box',
                 overflow: 'hidden',
@@ -1082,11 +1224,11 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
               key={`multi-prod-${pageIdx}`}
               className="printable-a4-page summary-a4-page bg-white text-slate-900 shadow-2xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between mb-8 print:mb-0"
               style={{
-                width: '190mm',
-                height: '269mm',
-                minHeight: '269mm',
-                maxHeight: '269mm',
-                padding: '0',
+                width: '210mm',
+                height: '296mm',
+                minHeight: '296mm',
+                maxHeight: '296mm',
+                padding: `${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm`,
                 margin: '0 auto',
                 boxSizing: 'border-box',
                 overflow: 'hidden',
@@ -1285,7 +1427,6 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
                       const stockDisplay = formatStockForSummary(p);
                       const hasStock = (Number(p.currentStock) || 0) > 0;
                       const salePrice = Number(p.salePrice) || 0;
-                      const nameFontPt = p.name.length > 18 ? Math.max(8.5, multiFontPt - 1.2) : multiFontPt;
 
                       return (
                         <tr
@@ -1314,26 +1455,7 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
                           >
                             {toBengaliDigits(globalSerial)}
                           </td>
-                          <td
-                            style={{
-                              width: '27%',
-                              textAlign: 'left',
-                              borderRight: '1px solid #cbd5e1',
-                              fontSize: `${nameFontPt}pt`,
-                              fontWeight: 'bold',
-                              color: '#0f172a',
-                              padding: '0 5px',
-                              verticalAlign: 'middle',
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              lineHeight: '1.15',
-                              boxSizing: 'border-box',
-                            }}
-                            title={p.name}
-                          >
-                            {p.name}
-                          </td>
+                          {renderProductNameCell(p, multiRowHeightMm, multiFontPt, multiUseInlineDate)}
                           <td
                             style={{
                               width: '12%',
@@ -1495,11 +1617,11 @@ export const SummaryPrintPreviewModal: React.FC<SummaryPrintPreviewModalProps> =
         <div
           className="printable-a4-page summary-a4-page bg-white text-slate-900 shadow-2xl rounded-sm print:rounded-none print:shadow-none print:m-0 flex flex-col justify-between mb-8 print:mb-0"
           style={{
-            width: '190mm',
-            height: '269mm',
-            minHeight: '269mm',
-            maxHeight: '269mm',
-            padding: '0',
+            width: '210mm',
+            height: '296mm',
+            minHeight: '296mm',
+            maxHeight: '296mm',
+            padding: `${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm`,
             margin: '0 auto',
             boxSizing: 'border-box',
             overflow: 'hidden',

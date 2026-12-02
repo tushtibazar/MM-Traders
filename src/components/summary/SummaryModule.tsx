@@ -26,7 +26,13 @@ import {
   getRouteOutstandingDues,
   sortRouteDues,
 } from '../../utils/dueUtils';
+import {
+  buildLastReceivedDateMap,
+  ProductLastReceivedInfo,
+} from '../../utils/summaryReceivedDate';
 import { SummaryPrintPreviewModal, formatStockForSummary } from './SummaryPrintPreviewModal';
+
+const SHOW_RECEIVED_DATE_STORAGE_KEY = 'mm_traders_summary_show_received_date';
 
 export const formatBanglaDateTime = (date: Date = new Date()): string => {
   const d = String(date.getDate()).padStart(2, '0');
@@ -40,13 +46,36 @@ export const formatBanglaDateTime = (date: Date = new Date()): string => {
 };
 
 export const SummaryModule: React.FC = () => {
-  const { db, updateSummaryProductOrder } = useApp();
+  const { db, updateSummaryProductOrder, todayDateStr } = useApp();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyInStock, setOnlyInStock] = useState(false);
+  const [showReceivedDate, setShowReceivedDate] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SHOW_RECEIVED_DATE_STORAGE_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState(false);
   const [generationTime, setGenerationTime] = useState<Date>(new Date());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const handleToggleShowReceivedDate = (nextVal: boolean) => {
+    setShowReceivedDate(nextVal);
+    try {
+      localStorage.setItem(SHOW_RECEIVED_DATE_STORAGE_KEY, String(nextVal));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  // Single O(N) pass per stockTransactions load: productId -> latest received date
+  const lastReceivedMap = useMemo<Map<string, ProductLastReceivedInfo>>(
+    () => buildLastReceivedDateMap(db.stockTransactions || [], todayDateStr),
+    [db.stockTransactions, todayDateStr]
+  );
 
   // Route Dues state ("রুট অনুযায়ী বাকি")
   const [selectedRoute, setSelectedRoute] = useState<string>('');
@@ -412,6 +441,29 @@ export const SummaryModule: React.FC = () => {
             </span>
           </label>
 
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showReceivedDate}
+            onClick={() => handleToggleShowReceivedDate(!showReceivedDate)}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100/80 cursor-pointer select-none transition-colors"
+          >
+            <span
+              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                showReceivedDate ? 'bg-emerald-600' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                  showReceivedDate ? 'translate-x-3.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            <span className="text-xs font-bold text-slate-700">
+              প্রাপ্তির তারিখ দেখান
+            </span>
+          </button>
+
           <span className="text-[11px] text-slate-400 hidden sm:inline">
             (লাইন ধরে উপরে-নিচে ড্র্যাগ করে স্থায়ীভাবে সাজান)
           </span>
@@ -512,6 +564,7 @@ export const SummaryModule: React.FC = () => {
                   const salePrice = Number(p.salePrice) || 0;
                   const isDraggingThis = draggedIndex === idx;
                   const isOverThis = dragOverIndex === idx && draggedIndex !== idx;
+                  const receivedInfo = showReceivedDate ? lastReceivedMap.get(p.id) : undefined;
 
                   return (
                     <tr
@@ -587,9 +640,28 @@ export const SummaryModule: React.FC = () => {
 
                       {/* ২. প্রোডাক্টের নাম */}
                       <td className="py-2.5 px-3 border-r border-slate-100 align-middle">
-                        <div className="font-bold text-slate-900 text-xs sm:text-sm truncate" title={p.name}>
+                        <div className="font-bold text-slate-900 text-xs sm:text-sm truncate text-left" title={p.name}>
                           {p.name}
                         </div>
+                        {showReceivedDate && (
+                          <div className="mt-0.5 min-h-[15px] text-left text-[10.5px] leading-tight text-slate-500 truncate">
+                            {receivedInfo ? (
+                              <>
+                                <span>
+                                  প্রাপ্তি: {receivedInfo.formattedDate}
+                                  {receivedInfo.isOpening ? ' (শুরু)' : ''}
+                                </span>
+                                {receivedInfo.ageLabel && (
+                                  <span className="ml-1 text-[9.5px] text-slate-400">
+                                    {receivedInfo.ageLabel}
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <span>&nbsp;</span>
+                            )}
+                          </div>
+                        )}
                         <div className="flex items-center gap-2 mt-0.5 text-[10px] sm:text-[11px] text-slate-400 truncate">
                           {p.code && <span className="font-mono">কোড: {p.code}</span>}
                           {p.category && <span>• {p.category}</span>}
@@ -868,12 +940,15 @@ export const SummaryModule: React.FC = () => {
         onClose={() => setIsPrintPreviewOpen(false)}
         settings={db.settings}
         products={displayProducts}
+        todayDateStr={todayDateStr}
         generationDateTimeStr={generationDateTimeStr}
         onlyInStock={onlyInStock}
         selectedRoute={selectedRoute}
         routeDues={sortedRouteDues}
         routeCustomerCount={customerCount}
         routeTotalAmount={totalAmount}
+        showReceivedDate={showReceivedDate}
+        lastReceivedMap={lastReceivedMap}
       />
     </div>
   );
