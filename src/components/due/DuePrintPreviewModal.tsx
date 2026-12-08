@@ -10,6 +10,11 @@ import {
   getCustomerDueNumbersInfo,
 } from '../../utils/dueUtils';
 import {
+  formatPromisedDateBn,
+  getCustomerPromisedDateSummary,
+  normalizePromisedDateYmd,
+} from '../../utils/promisedDateUtils';
+import {
   buildDuePrintPageCss,
   calculateDuePrintRowCapacities,
   DUE_PRINT_DIALOG_TIP,
@@ -46,6 +51,7 @@ interface DuePrintPreviewModalProps {
     assignedSrName: string;
     routes: string[];
     date?: string;
+    promisedDate?: string;
     amount: number;
     isPaid: boolean;
     ledgerId?: string;
@@ -239,6 +245,19 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
     return totalDue;
   }, [isDueMode, activeDues, totalDue]);
 
+  const hasOverduePromisedDates = useMemo(() => {
+    if (isDueMode) {
+      return activeDues.some((d) => {
+        const p = normalizePromisedDateYmd(d.promisedDate);
+        return Boolean(p && p < todayDateStr);
+      });
+    }
+    return activeCustomers.some((c) => {
+      const pSummary = getCustomerPromisedDateSummary(c, db);
+      return Boolean(pSummary.earliestDate && pSummary.earliestDate < todayDateStr);
+    });
+  }, [isDueMode, activeDues, activeCustomers, db, todayDateStr]);
+
   return (
     <UniversalPrintPreviewModal
       isOpen={isOpen}
@@ -402,7 +421,7 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                   }}
                 >
                   {isDueMode ? (
-                    /* "বাকি নং অনুযায়ী" print: ক্র. 4% | বাকি নং 10% | নাম 33% | মোবাইল 12% | বাকির তারিখ 11% | রুট 15% | বর্তমান বকেয়া 15% */
+                    /* "বাকি নং অনুযায়ী" print: ক্র. 4% | বাকি নং 9% | নাম ও দোকান 26% | মোবাইল 11% | বাকির তারিখ 11% | পরিশোধের তারিখ 12% | রুট 13% | বর্তমান বকেয়া 14% = 100% */
                     <>
                       <thead>
                         <tr
@@ -410,18 +429,19 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                           style={{ height: '7.5mm' }}
                         >
                           <th style={{ width: '4%' }} className="py-[1.8mm] px-[1.5mm] text-center border-r border-slate-300">ক্র.</th>
-                          <th style={{ width: '10%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">বাকি নং</th>
-                          <th style={{ width: '33%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">নাম ও দোকান</th>
-                          <th style={{ width: '12%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">মোবাইল</th>
-                          <th style={{ width: '11%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">বাকির তারিখ</th>
-                          <th style={{ width: '15%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">রুট</th>
-                          <th style={{ width: '15%' }} className="py-[1.8mm] px-[2mm] text-right">বর্তমান বকেয়া ({currency})</th>
+                          <th style={{ width: '9%' }} className="py-[1.8mm] px-[1.5mm] border-r border-slate-300">বাকি নং</th>
+                          <th style={{ width: '26%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">নাম ও দোকান</th>
+                          <th style={{ width: '11%' }} className="py-[1.8mm] px-[1.5mm] border-r border-slate-300">মোবাইল</th>
+                          <th style={{ width: '11%' }} className="py-[1.8mm] px-[1.5mm] border-r border-slate-300">বাকির তারিখ</th>
+                          <th style={{ width: '12%' }} className="py-[1.8mm] px-[1.5mm] border-r border-slate-300">পরিশোধের তারিখ</th>
+                          <th style={{ width: '13%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">রুট</th>
+                          <th style={{ width: '14%' }} className="py-[1.8mm] px-[2mm] text-right">বর্তমান বকেয়া ({currency})</th>
                         </tr>
                       </thead>
                       <tbody>
                         {pageCustomers.length === 0 ? (
                           <tr>
-                            <td colSpan={7} className="py-8 text-center text-slate-400">
+                            <td colSpan={8} className="py-8 text-center text-slate-400">
                               কোনো বকেয়া রেকর্ড পাওয়া যায়নি
                             </td>
                           </tr>
@@ -431,6 +451,8 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                             const routeStr = d.routes && d.routes.length > 0 ? d.routes.join(', ') : d.address || '';
                             const route = cleanReportText(routeStr);
                             const phone = cleanReportText(d.phone);
+                            const pDate = normalizePromisedDateYmd(d.promisedDate);
+                            const isOverdue = Boolean(pDate && pDate < todayDateStr);
 
                             return (
                               <tr
@@ -448,7 +470,7 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                                 <td className="py-[1.2mm] px-[1.5mm] text-center font-mono text-[9pt] text-slate-500 border-r border-slate-200 truncate">
                                   {toBengaliDigits(globalIdx)}
                                 </td>
-                                <td className="py-[1.2mm] px-[2mm] font-mono font-bold text-[9pt] text-slate-900 border-r border-slate-200 truncate">
+                                <td className="py-[1.2mm] px-[1.5mm] font-mono font-bold text-[8.5pt] text-slate-900 border-r border-slate-200 truncate">
                                   {formatDueNumber(d.rawDueNo)}
                                 </td>
                                 <td className="py-[1.2mm] px-[2mm] border-r border-slate-200 leading-tight truncate">
@@ -457,11 +479,21 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                                     {d.shopName && d.shopName !== d.customerName ? ` (${d.shopName})` : ''}
                                   </span>
                                 </td>
-                                <td className="py-[1.2mm] px-[2mm] font-mono text-[8.5pt] text-slate-700 border-r border-slate-200 truncate whitespace-nowrap">
+                                <td className="py-[1.2mm] px-[1.5mm] font-mono text-[8.5pt] text-slate-700 border-r border-slate-200 truncate whitespace-nowrap">
                                   {phone}
                                 </td>
                                 <td className="py-[1.2mm] px-[1.5mm] font-mono text-[8.5pt] text-slate-700 border-r border-slate-200 whitespace-nowrap overflow-visible">
                                   {d.date ? formatDate(d.date) : '-'}
+                                </td>
+                                <td className="py-[1.2mm] px-[1.5mm] font-mono text-[8pt] border-r border-slate-200 whitespace-nowrap">
+                                  {pDate ? (
+                                    <span className={isOverdue ? 'font-black text-rose-800' : 'text-slate-700'}>
+                                      {formatPromisedDateBn(pDate)}
+                                      {isOverdue ? '*' : ''}
+                                    </span>
+                                  ) : (
+                                    ''
+                                  )}
                                 </td>
                                 <td className="py-[1.2mm] px-[2mm] text-[8.5pt] text-slate-700 border-r border-slate-200 truncate" title={route}>
                                   {route}
@@ -480,7 +512,7 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                             className="bg-slate-100 font-bold border-t-2 border-slate-400 text-xs"
                             style={{ height: '7.5mm', pageBreakInside: 'avoid', breakInside: 'avoid' }}
                           >
-                            <td colSpan={6} className="py-[1.8mm] px-[2.5mm] text-right text-slate-900 font-bold text-[10.5px]">
+                            <td colSpan={7} className="py-[1.8mm] px-[2.5mm] text-right text-slate-900 font-bold text-[10.5px]">
                               সর্বমোট বকেয়া ({toBengaliDigits(activeDues.length)}টি বাকি):
                             </td>
                             <td className="py-[1.8mm] px-[2.5mm] text-right font-mono text-rose-700 text-xs font-bold">
@@ -491,7 +523,7 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                       )}
                     </>
                   ) : (
-                    /* "কাস্টমার অনুযায়ী" print: ক্র. 4% | কাস্টমার ও দোকানের নাম (name + number) 38% | মোবাইল 12% | বাকির তারিখ 11% | রুট / ঠিকানা 14% | এসআর 8% | বর্তমান বকেয়া 13% */
+                    /* "কাস্টমার অনুযায়ী" print: ক্র. 4% | কাস্টমার ও দোকানের নাম 30% | মোবাইল 11% | বাকির তারিখ 11% | পরিশোধের তারিখ 12% | রুট / ঠিকানা 12% | এসআর 7% | বর্তমান বকেয়া 13% = 100% */
                     <>
                       <thead>
                         <tr
@@ -499,18 +531,19 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                           style={{ height: '7.5mm' }}
                         >
                           <th style={{ width: '4%' }} className="py-[1.8mm] px-[1.5mm] text-center border-r border-slate-300">ক্র.</th>
-                          <th style={{ width: '38%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">কাস্টমার ও দোকানের নাম</th>
-                          <th style={{ width: '12%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">মোবাইল</th>
-                          <th style={{ width: '11%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">বাকির তারিখ</th>
-                          <th style={{ width: '14%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">রুট / ঠিকানা</th>
-                          <th style={{ width: '8%' }} className="py-[1.8mm] px-[1.5mm] border-r border-slate-300">এসআর</th>
+                          <th style={{ width: '30%' }} className="py-[1.8mm] px-[2mm] border-r border-slate-300">কাস্টমার ও দোকানের নাম</th>
+                          <th style={{ width: '11%' }} className="py-[1.8mm] px-[1.5mm] border-r border-slate-300">মোবাইল</th>
+                          <th style={{ width: '11%' }} className="py-[1.8mm] px-[1.5mm] border-r border-slate-300">বাকির তারিখ</th>
+                          <th style={{ width: '12%' }} className="py-[1.8mm] px-[1.5mm] border-r border-slate-300">পরিশোধের তারিখ</th>
+                          <th style={{ width: '12%' }} className="py-[1.8mm] px-[1.5mm] border-r border-slate-300">রুট / ঠিকানা</th>
+                          <th style={{ width: '7%' }} className="py-[1.8mm] px-[1mm] border-r border-slate-300">এসআর</th>
                           <th style={{ width: '13%' }} className="py-[1.8mm] px-[2mm] text-right">বর্তমান বকেয়া ({currency})</th>
                         </tr>
                       </thead>
                       <tbody>
                         {pageCustomers.length === 0 ? (
                           <tr>
-                            <td colSpan={7} className="py-8 text-center text-slate-400">
+                            <td colSpan={8} className="py-8 text-center text-slate-400">
                               কোনো বকেয়া রেকর্ড পাওয়া যায়নি
                             </td>
                           </tr>
@@ -531,6 +564,10 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                             const oldestDate = custDueInfo.oldestDate;
                             const count = custDueInfo.outstandingCount || custDueInfo.dueNos.length;
                             const additionalCount = count > 1 ? count - 1 : 0;
+
+                            const pSummary = getCustomerPromisedDateSummary(c, db);
+                            const earliestPromised = pSummary.earliestDate;
+                            const isPromisedOverdue = Boolean(earliestPromised && earliestPromised < todayDateStr);
 
                             return (
                               <tr
@@ -562,15 +599,15 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                                     {renderCustomerDueChip(custDueInfo.dueNos)}
                                   </div>
                                 </td>
-                                <td className="py-[1.2mm] px-[2mm] font-mono text-[8.5pt] text-slate-700 border-r border-slate-200 truncate whitespace-nowrap">
+                                <td className="py-[1.2mm] px-[1.5mm] font-mono text-[8.5pt] text-slate-700 border-r border-slate-200 truncate whitespace-nowrap">
                                   {phone}
                                 </td>
-                                <td className="py-[1.2mm] px-[1.5mm] font-mono text-[8.5pt] text-slate-700 border-r border-slate-200 whitespace-nowrap overflow-visible">
+                                <td className="py-[1.2mm] px-[1.5mm] font-mono text-[8pt] text-slate-700 border-r border-slate-200 whitespace-nowrap overflow-visible">
                                   {oldestDate ? (
                                     <span className="inline-flex items-center whitespace-nowrap">
                                       <span>{formatDate(oldestDate)}</span>
                                       {additionalCount > 0 && (
-                                        <span className="font-sans font-bold text-[7.5pt] text-rose-700 ml-1">
+                                        <span className="font-sans font-bold text-[7pt] text-rose-700 ml-0.5">
                                           (+{toBengaliDigits(additionalCount)})
                                         </span>
                                       )}
@@ -579,10 +616,27 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                                     '-'
                                   )}
                                 </td>
-                                <td className="py-[1.2mm] px-[2mm] text-[8.5pt] text-slate-700 border-r border-slate-200 truncate" title={route}>
+                                <td className="py-[1.2mm] px-[1.5mm] font-mono text-[8pt] border-r border-slate-200 whitespace-nowrap">
+                                  {earliestPromised ? (
+                                    <span className="inline-flex items-center whitespace-nowrap">
+                                      <span className={isPromisedOverdue ? 'font-black text-rose-800' : 'text-slate-700'}>
+                                        {formatPromisedDateBn(earliestPromised)}
+                                        {isPromisedOverdue ? '*' : ''}
+                                      </span>
+                                      {pSummary.additionalCount > 0 && (
+                                        <span className="font-sans font-bold text-[7pt] text-slate-700 ml-0.5">
+                                          (+{toBengaliDigits(pSummary.additionalCount)})
+                                        </span>
+                                      )}
+                                    </span>
+                                  ) : (
+                                    ''
+                                  )}
+                                </td>
+                                <td className="py-[1.2mm] px-[1.5mm] text-[8.5pt] text-slate-700 border-r border-slate-200 truncate" title={route}>
                                   {route}
                                 </td>
-                                <td className="py-[1.2mm] px-[1.5mm] text-[8.5pt] text-slate-600 border-r border-slate-200 truncate" title={srName}>
+                                <td className="py-[1.2mm] px-[1mm] text-[8.5pt] text-slate-600 border-r border-slate-200 truncate" title={srName}>
                                   {srName}
                                 </td>
                                 <td className="py-[1.2mm] px-[2mm] text-right font-mono font-bold text-rose-700 text-[9.5pt] truncate">
@@ -599,7 +653,7 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
                             className="bg-slate-100 font-bold border-t-2 border-slate-400 text-xs"
                             style={{ height: '7.5mm', pageBreakInside: 'avoid', breakInside: 'avoid' }}
                           >
-                            <td colSpan={6} className="py-[1.8mm] px-[2.5mm] text-right text-slate-900 font-bold text-[10.5px]">
+                            <td colSpan={7} className="py-[1.8mm] px-[2.5mm] text-right text-slate-900 font-bold text-[10.5px]">
                               সর্বমোট বকেয়া ({toBengaliDigits(activeCustomers.length)} জন কাস্টমার):
                             </td>
                             <td className="py-[1.8mm] px-[2.5mm] text-right font-mono text-rose-700 text-xs font-bold">
@@ -647,6 +701,9 @@ export const DuePrintPreviewModal: React.FC<DuePrintPreviewModalProps> = ({
             <div className="pt-1.5 border-t border-slate-200 text-[9.5px] text-slate-500 flex items-center justify-between font-bengali">
               <span>
                 তারিখ: {formatDate(todayDateStr)} • {businessName}
+                {hasOverduePromisedDates && (
+                  <strong className="ml-2 text-rose-800">* মেয়াদ পেরিয়েছে</strong>
+                )}
               </span>
               <span className="font-semibold text-slate-700">
                 পাতা {toBengaliDigits(pageIndex + 1)} / {toBengaliDigits(totalPages)}

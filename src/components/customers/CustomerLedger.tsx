@@ -27,6 +27,7 @@ import { useApp } from '../../context/AppContext';
 import { Customer, CustomerLedgerEntry } from '../../types';
 import { generateCustomerLedgerPDF } from '../../services/pdfGenerator';
 import { formatDate } from '../../utils/dateUtils';
+import { formatPromisedDateBn, normalizePromisedDateYmd } from '../../utils/promisedDateUtils';
 import {
   formatDueNumber,
   formatCompactDueNumber,
@@ -595,6 +596,14 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
                               {formatDate(entry.date)}
                             </span>
                           )}
+                          {entry.debit > 0 && normalizePromisedDateYmd(entry.promisedDate) && (
+                            <span
+                              className="text-[10px] font-mono font-semibold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 whitespace-nowrap"
+                              title={`পরিশোধের তারিখ: ${formatPromisedDateBn(entry.promisedDate)}`}
+                            >
+                              পরিশোধ: {formatPromisedDateBn(entry.promisedDate)}
+                            </span>
+                          )}
                           {entry.debit > 0 && (
                             <button
                               type="button"
@@ -606,6 +615,13 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
                             </button>
                           )}
                         </div>
+                      ) : entry.debit > 0 && normalizePromisedDateYmd(entry.promisedDate) ? (
+                        <span
+                          className="text-[10px] font-mono font-semibold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 whitespace-nowrap"
+                          title={`পরিশোধের তারিখ: ${formatPromisedDateBn(entry.promisedDate)}`}
+                        >
+                          পরিশোধ: {formatPromisedDateBn(entry.promisedDate)}
+                        </span>
                       ) : (
                         <span className="text-slate-400 font-mono">-</span>
                       )}

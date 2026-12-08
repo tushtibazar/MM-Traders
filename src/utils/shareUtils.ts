@@ -1,5 +1,6 @@
 import { BusinessSettings, Customer, Product } from '../types';
 import { formatDate, toBengaliDigits } from './dateUtils';
+import { comparePromisedDatesAsc, formatPromisedDateBn, normalizePromisedDateYmd } from './promisedDateUtils';
 import { formatDueNumber, naturalCompareDueNumbers, toEnglishDigits } from './dueUtils';
 import {
   DEFAULT_DUE_MESSAGE_TEMPLATE,
@@ -415,6 +416,7 @@ export interface DueListShareItem {
   originalAmount: number;
   route: string; // route name or 'রুট উল্লেখ নেই'
   date?: string;
+  promisedDate?: string;
 }
 
 export interface GenerateAllDuesMessageParams {
@@ -543,6 +545,7 @@ export function generateAllDuesMessageText(params: GenerateAllDuesMessageParams)
             customerName: string;
             phone?: string;
             dueNos: string[];
+            promisedDates: string[];
             totalAmount: number;
           }
         >();
@@ -553,10 +556,15 @@ export function generateAllDuesMessageText(params: GenerateAllDuesMessageParams)
             customerName: item.customerName,
             phone: item.phone,
             dueNos: [],
+            promisedDates: [],
             totalAmount: 0,
           };
           if (item.rawDueNo || item.dueNo) {
             cur.dueNos.push(item.rawDueNo || item.dueNo);
+          }
+          const cleanPromised = normalizePromisedDateYmd(item.promisedDate);
+          if (cleanPromised) {
+            cur.promisedDates.push(cleanPromised);
           }
           cur.totalAmount += item.amount;
           custMap.set(item.customerId, cur);
@@ -578,8 +586,10 @@ export function generateAllDuesMessageText(params: GenerateAllDuesMessageParams)
           const sortedDueNos = [...cg.dueNos].sort(naturalCompare);
           const duesLabel = sortedDueNos.map((n) => toBengaliDigits(formatDueNumber(n))).join(', ') || '—';
           const phoneLabel = includePhone && cg.phone ? ` (${cg.phone})` : '';
+          const earliestPromised = [...cg.promisedDates].sort(comparePromisedDatesAsc)[0];
+          const promisedSuffix = earliestPromised ? ` | পরিশোধ: ${formatPromisedDateBn(earliestPromised)}` : '';
           bodyLines.push(
-            `${duesLabel} | ${cg.customerName}${phoneLabel} | ৳${cg.totalAmount.toLocaleString('bn-BD')}`
+            `${duesLabel} | ${cg.customerName}${phoneLabel} | ৳${cg.totalAmount.toLocaleString('bn-BD')}${promisedSuffix}`
           );
         });
       } else {
@@ -588,8 +598,10 @@ export function generateAllDuesMessageText(params: GenerateAllDuesMessageParams)
         sortedRouteItems.forEach((item) => {
           const dueNum = toBengaliDigits(formatDueNumber(item.rawDueNo || item.dueNo));
           const phoneLabel = includePhone && item.phone ? ` (${item.phone})` : '';
+          const cleanPromised = normalizePromisedDateYmd(item.promisedDate);
+          const promisedSuffix = cleanPromised ? ` | পরিশোধ: ${formatPromisedDateBn(cleanPromised)}` : '';
           bodyLines.push(
-            `${dueNum} | ${item.customerName}${phoneLabel} | ৳${item.amount.toLocaleString('bn-BD')}`
+            `${dueNum} | ${item.customerName}${phoneLabel} | ৳${item.amount.toLocaleString('bn-BD')}${promisedSuffix}`
           );
         });
       }
@@ -604,6 +616,7 @@ export function generateAllDuesMessageText(params: GenerateAllDuesMessageParams)
           customerName: string;
           phone?: string;
           dueNos: string[];
+          promisedDates: string[];
           totalAmount: number;
         }
       >();
@@ -614,9 +627,14 @@ export function generateAllDuesMessageText(params: GenerateAllDuesMessageParams)
           customerName: item.customerName,
           phone: item.phone,
           dueNos: [],
+          promisedDates: [],
           totalAmount: 0,
         };
         if (item.rawDueNo || item.dueNo) cur.dueNos.push(item.rawDueNo || item.dueNo);
+        const cleanPromised = normalizePromisedDateYmd(item.promisedDate);
+        if (cleanPromised) {
+          cur.promisedDates.push(cleanPromised);
+        }
         cur.totalAmount += item.amount;
         custMap.set(item.customerId, cur);
       });
@@ -636,8 +654,10 @@ export function generateAllDuesMessageText(params: GenerateAllDuesMessageParams)
         const sortedDueNos = [...cg.dueNos].sort(naturalCompare);
         const duesLabel = sortedDueNos.map((n) => toBengaliDigits(formatDueNumber(n))).join(', ') || '—';
         const phoneLabel = includePhone && cg.phone ? ` (${cg.phone})` : '';
+        const earliestPromised = [...cg.promisedDates].sort(comparePromisedDatesAsc)[0];
+        const promisedSuffix = earliestPromised ? ` | পরিশোধ: ${formatPromisedDateBn(earliestPromised)}` : '';
         bodyLines.push(
-          `${duesLabel} | ${cg.customerName}${phoneLabel} | ৳${cg.totalAmount.toLocaleString('bn-BD')}`
+          `${duesLabel} | ${cg.customerName}${phoneLabel} | ৳${cg.totalAmount.toLocaleString('bn-BD')}${promisedSuffix}`
         );
       });
     } else {
@@ -645,8 +665,10 @@ export function generateAllDuesMessageText(params: GenerateAllDuesMessageParams)
       sortedItems.forEach((item) => {
         const dueNum = toBengaliDigits(formatDueNumber(item.rawDueNo || item.dueNo));
         const phoneLabel = includePhone && item.phone ? ` (${item.phone})` : '';
+        const cleanPromised = normalizePromisedDateYmd(item.promisedDate);
+        const promisedSuffix = cleanPromised ? ` | পরিশোধ: ${formatPromisedDateBn(cleanPromised)}` : '';
         bodyLines.push(
-          `${dueNum} | ${item.customerName}${phoneLabel} | ৳${item.amount.toLocaleString('bn-BD')}`
+          `${dueNum} | ${item.customerName}${phoneLabel} | ৳${item.amount.toLocaleString('bn-BD')}${promisedSuffix}`
         );
       });
     }

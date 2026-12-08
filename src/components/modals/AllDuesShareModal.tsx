@@ -319,6 +319,7 @@ export const AllDuesShareModal: React.FC<AllDuesShareModalProps> = ({
           originalAmount: d.originalAmount,
           route: specificRoute,
           date: d.date,
+          promisedDate: d.promisedDate,
           customerRoutes: custRoutes.length > 0 ? custRoutes : ['রুট উল্লেখ নেই'],
           assignedSrId: customer.assignedSrId,
           address: customer.address || '',

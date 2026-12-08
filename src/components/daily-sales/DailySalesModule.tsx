@@ -39,7 +39,9 @@ import { DueCollectionConfirmModal } from '../modals/DueCollectionConfirmModal';
 import { ProductSuggestionDropdown } from './ProductSuggestionDropdown';
 import { DailySalesPrintPreviewModal } from './DailySalesPrintPreviewModal';
 import { RouteDueModal } from './RouteDueModal';
+import { PromisedDatePicker } from '../common/PromisedDatePicker';
 import { formatDate, toBengaliDigits } from '../../utils/dateUtils';
+import { normalizePromisedDateYmd } from '../../utils/promisedDateUtils';
 import {
   formatDueNumber,
   formatShortDueNumber,
@@ -87,6 +89,7 @@ interface DueItemRow {
   shopName?: string;
   description: string;
   amount: number | string | '';
+  promisedDate?: string;
   isSavedToLedger?: boolean;
   pinVerified?: boolean;
   ledgerId?: string;
@@ -213,6 +216,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     recordCustomerDue,
     recordDueCollection,
     updateDueNumber,
+    updateDuePromisedDate,
     todayLessAmount,
     totalOutstandingLess,
     addRoute,
@@ -444,6 +448,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
   const todayDueCustomerRefs = useRef<{ [key: string]: HTMLInputElement | null }>({});
   const todayDueAmountRefs = useRef<{ [key: string]: HTMLInputElement | null }>({});
   const todayDueNoRefs = useRef<{ [key: string]: HTMLInputElement | null }>({});
+  const todayDuePromisedRefs = useRef<{ [key: string]: HTMLInputElement | null }>({});
   const dueCollectionCustomerRefs = useRef<{ [key: string]: HTMLInputElement | null }>({});
   const dueCollectionAmountRefs = useRef<{ [key: string]: HTMLInputElement | null }>({});
   const [dueNumberErrors, setDueNumberErrors] = useState<{ [rowId: string]: string }>({});
@@ -1079,12 +1084,13 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
       }));
 
     const cleanTodayDue = (curTodayDue || [])
-      .filter((r) => Boolean(r.customerId || r.customerName?.trim() || r.shopName?.trim() || (r.amount !== '' && Number(r.amount) > 0)))
+      .filter((r) => Boolean(r.customerId || r.customerName?.trim() || r.shopName?.trim() || (r.amount !== '' && Number(r.amount) > 0) || r.promisedDate))
       .map((r) => ({
         cId: r.customerId || '',
         cName: r.customerName?.trim() || '',
         sName: r.shopName?.trim() || '',
         amt: r.amount === '' ? 0 : Number(r.amount),
+        pDate: r.promisedDate || '',
       }));
 
     const cleanDueColl = (curDueColl || [])
@@ -1165,6 +1171,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
           r.customerName?.trim() ||
           r.shopName?.trim() ||
           r.description?.trim() ||
+          r.promisedDate ||
           (r.amount !== '' && Number(r.amount) > 0)
       )
     );
@@ -1359,6 +1366,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
         shopName: e.shopName,
         description: e.description,
         amount: e.amount,
+        promisedDate: e.promisedDate,
         isSavedToLedger: e.isSavedToLedger ?? true,
         ledgerId: e.ledgerId,
         isManualDueNo: true,
@@ -1676,6 +1684,26 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
     );
   };
 
+  const handlePromisedDateChangeForTodayDue = (row: DueItemRow, newYmd: string | undefined) => {
+    if (isLockedForEdit) return;
+    const normalized = normalizePromisedDateYmd(newYmd);
+    handleUpdateTodayDueRow(row.id, 'promisedDate', normalized);
+    if (row.isSavedToLedger) {
+      updateDuePromisedDate(
+        {
+          ledgerId: row.ledgerId,
+          dueId: row.dueId || row.id,
+          dueRowId: row.id,
+          dueNo: row.dueNo,
+          customerId: row.customerId,
+          sheetId: currentSheetId || undefined,
+        },
+        normalized,
+        'দৈনিক হিসাব থেকে পরিশোধের তারিখ নির্ধারণ'
+      );
+    }
+  };
+
   const handleSelectCustomerForTodayDue = (rowId: string, customer: Customer) => {
     if (isLockedForEdit) return;
     setTodayDueRows((prev) =>
@@ -1761,6 +1789,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
       shopName: row.shopName || row.description,
       amount: amt,
       date: selectedDate,
+      promisedDate: normalizePromisedDateYmd(row.promisedDate),
       routeOrVan: selectedRoute,
       note: `দৈনিক হিসাব বাকি #${assignedDueNo}`,
     });
@@ -2756,6 +2785,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
           shopName: r.shopName,
           description: r.description.trim(),
           amount: Number(r.amount) || 0,
+          promisedDate: normalizePromisedDateYmd(r.promisedDate),
           isSavedToLedger: r.isSavedToLedger,
           ledgerId: r.ledgerId,
           isManualDueNo: r.isManualDueNo,
@@ -2837,6 +2867,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
               shopName: e.shopName,
               description: e.description,
               amount: e.amount,
+              promisedDate: e.promisedDate,
               isSavedToLedger: e.isSavedToLedger ?? true,
               ledgerId: e.ledgerId,
               isManualDueNo: true,
@@ -3065,6 +3096,7 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
           shopName: sName,
           description: r.description.trim() || sName || custName || '',
           amount: Number(r.amount) || 0,
+          promisedDate: normalizePromisedDateYmd(r.promisedDate),
         };
       });
 
@@ -5027,11 +5059,11 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
 
                 <div className="p-3 space-y-2.5">
                   {/* Table Header (Desktop/Tablet) */}
-                  <div className="hidden sm:flex items-center gap-2 px-2 text-[11px] font-bold text-slate-600 border-b border-slate-100 pb-2">
-                    <span className="w-6 text-center shrink-0">#</span>
-                    <span className="flex-1 min-w-0">দোকান / কাস্টমার নাম</span>
-                    <span className="w-24 sm:w-28 text-right shrink-0">বাকি টাকা ({currency})</span>
-                    <div className="w-20 sm:w-24 text-center shrink-0 flex flex-col items-center justify-center">
+                  <div className="hidden sm:flex items-center gap-1.5 px-1.5 text-[11px] font-bold text-slate-600 border-b border-slate-100 pb-2">
+                    <span className="w-5 text-center shrink-0">#</span>
+                    <span className="flex-1 min-w-[130px]">দোকান / কাস্টমার নাম</span>
+                    <span className="w-20 lg:w-24 text-right shrink-0">টাকা ({currency})</span>
+                    <div className="w-16 lg:w-20 text-center shrink-0 flex flex-col items-center justify-center">
                       <span>বাকি নং</span>
                       {lastSavedDueNo && (
                         <span className="text-[9px] font-normal text-slate-500 font-bengali leading-none mt-0.5" title={`শেষ সংরক্ষিত বাকি নং: ${lastSavedDueNo}`}>
@@ -5039,8 +5071,9 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                         </span>
                       )}
                     </div>
-                    <span className="w-14 sm:w-16 text-center shrink-0">লেজার</span>
-                    <span className="w-6 shrink-0"></span>
+                    <span className="w-28 text-center shrink-0 whitespace-nowrap">পরিশোধের তারিখ</span>
+                    <span className="w-12 lg:w-14 text-center shrink-0">লেজার</span>
+                    <span className="w-5 shrink-0"></span>
                   </div>
 
                   {todayDueRows.map((row, idx) => {
@@ -5051,265 +5084,324 @@ export const DailySalesModule: React.FC<DailySalesModuleProps> = ({
                           (c.shopName.trim().toLowerCase() === row.description.trim().toLowerCase() ||
                             c.name.trim().toLowerCase() === row.description.trim().toLowerCase()))
                     );
+                    const isPromisedBeforeDueDate = Boolean(
+                      row.promisedDate && selectedDate && row.promisedDate < selectedDate
+                    );
 
                     return (
-                      <div
-                        key={row.id}
-                        className="p-3 sm:p-1.5 rounded-xl sm:rounded-none bg-slate-50/70 sm:bg-transparent border border-slate-200/80 sm:border-0 space-y-2.5 sm:space-y-0 sm:flex sm:items-center sm:gap-2 text-xs"
-                      >
-                        {/* Row Index (Desktop) */}
-                        <span className="hidden sm:block w-6 text-center font-mono font-semibold text-slate-500 shrink-0">
-                          {toBengaliDigits(idx + 1)}
-                        </span>
+                      <div key={row.id} className="space-y-1">
+                        <div className="p-3 sm:p-1 rounded-xl sm:rounded-none bg-slate-50/70 sm:bg-transparent border border-slate-200/80 sm:border-0 space-y-2 sm:space-y-0 sm:flex sm:items-center sm:gap-1.5 text-xs">
+                          {/* Row Index (Desktop) */}
+                          <span className="hidden sm:block w-5 text-center font-mono font-semibold text-slate-500 shrink-0">
+                            {toBengaliDigits(idx + 1)}
+                          </span>
 
-                        {/* Mobile Header: Index, Due No & Delete button */}
-                        <div className="flex sm:hidden items-center justify-between text-xs text-slate-500 font-medium">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-slate-700">বাকি এন্ট্রি #{toBengaliDigits(idx + 1)}</span>
-                            {row.dueNo && (
-                              <span className="inline-flex items-center gap-1 font-mono font-bold text-[10px] bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded border border-slate-200">
-                                {formatDueNumber(row.dueNo)}
+                          {/* Mobile Header: Index, Due No & Delete button */}
+                          <div className="flex sm:hidden items-center justify-between text-xs text-slate-500 font-medium">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-700">বাকি এন্ট্রি #{toBengaliDigits(idx + 1)}</span>
+                              {row.dueNo && (
+                                <span className="inline-flex items-center gap-1 font-mono font-bold text-[10px] bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded border border-slate-200">
+                                  {formatDueNumber(row.dueNo)}
+                                </span>
+                              )}
+                            </div>
+                            {!isLockedForEdit && todayDueRows.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTodayDueRow(row.id)}
+                                className="text-slate-400 hover:text-rose-600 p-1 rounded transition-colors"
+                                title="মুছুন"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          {/* 1. Customer Name */}
+                          <div className="flex-1 min-w-[130px]">
+                            <CustomerAutocomplete
+                              inputRefCallback={(el) => {
+                                todayDueCustomerRefs.current[row.id] = el;
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  if (idx < todayDueRows.length - 1) {
+                                    todayDueCustomerRefs.current[todayDueRows[idx + 1].id]?.focus();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  if (idx > 0) {
+                                    todayDueCustomerRefs.current[todayDueRows[idx - 1].id]?.focus();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowRight') {
+                                  if (isCursorAtEnd(e.currentTarget)) {
+                                    e.preventDefault();
+                                    todayDueAmountRefs.current[row.id]?.focus();
+                                    todayDueAmountRefs.current[row.id]?.select();
+                                  }
+                                  return;
+                                }
+                              }}
+                              value={row.description}
+                              customers={db.customers}
+                              dueIndex={dueNumberSearchIndex}
+                              selectedCustomer={matchedCustomer || null}
+                              foundFromDueNo={row.foundFromDueNo}
+                              onClearFoundFromDueNo={() =>
+                                handleUpdateTodayDueRow(row.id, 'foundFromDueNo', undefined)
+                              }
+                              currency={currency}
+                              onSelectCustomer={(c) => handleSelectCustomerForTodayDue(row.id, c)}
+                              onSelectDueNumberMatch={(entry) =>
+                                handleSelectDueEntryForTodayDue(row.id, entry)
+                              }
+                              onChange={(t: string) => handleUpdateTodayDueRow(row.id, 'description', t)}
+                              placeholder="দোকান, কাস্টমারের নাম বা বাকি নং..."
+                              disabled={isLockedForEdit || row.isSavedToLedger}
+                            />
+                            {matchedCustomer && matchedCustomer.currentDue > 0 && (
+                              <span className="text-[10px] text-amber-800 font-medium block mt-0.5 pl-1">
+                                পূর্বের বাকি: {currency} {matchedCustomer.currentDue.toLocaleString()}
                               </span>
                             )}
                           </div>
-                          {!isLockedForEdit && todayDueRows.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteTodayDueRow(row.id)}
-                              className="text-slate-400 hover:text-rose-600 p-1 rounded transition-colors"
-                              title="মুছুন"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
 
-                        {/* 1. Customer Name (Enlarged to take all flexible horizontal space) */}
-                        <div className="flex-1 min-w-0">
-                          <CustomerAutocomplete
-                            inputRefCallback={(el) => {
-                              todayDueCustomerRefs.current[row.id] = el;
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'ArrowDown') {
-                                e.preventDefault();
-                                if (idx < todayDueRows.length - 1) {
-                                  todayDueCustomerRefs.current[todayDueRows[idx + 1].id]?.focus();
-                                }
-                                return;
+                          {/* 2. Amount Input */}
+                          <div className="w-full sm:w-20 lg:w-24 shrink-0">
+                            <input
+                              ref={(el) => {
+                                todayDueAmountRefs.current[row.id] = el;
+                              }}
+                              type="text"
+                              inputMode="decimal"
+                              disabled={isLockedForEdit || row.isSavedToLedger}
+                              value={row.amount === 0 || row.amount === '' ? '' : row.amount}
+                              onChange={(e) =>
+                                handleUpdateTodayDueRow(
+                                  row.id,
+                                  'amount',
+                                  sanitizeDecimalInput(e.target.value)
+                                )
                               }
-                              if (e.key === 'ArrowUp') {
-                                e.preventDefault();
-                                if (idx > 0) {
-                                  todayDueCustomerRefs.current[todayDueRows[idx - 1].id]?.focus();
-                                }
-                                return;
-                              }
-                              if (e.key === 'ArrowRight') {
-                                if (isCursorAtEnd(e.currentTarget)) {
+                              onWheel={preventWheelChange}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowDown') {
                                   e.preventDefault();
-                                  todayDueAmountRefs.current[row.id]?.focus();
-                                  todayDueAmountRefs.current[row.id]?.select();
-                                }
-                                return;
-                              }
-                            }}
-                            value={row.description}
-                            customers={db.customers}
-                            dueIndex={dueNumberSearchIndex}
-                            selectedCustomer={matchedCustomer || null}
-                            foundFromDueNo={row.foundFromDueNo}
-                            onClearFoundFromDueNo={() =>
-                              handleUpdateTodayDueRow(row.id, 'foundFromDueNo', undefined)
-                            }
-                            currency={currency}
-                            onSelectCustomer={(c) => handleSelectCustomerForTodayDue(row.id, c)}
-                            onSelectDueNumberMatch={(entry) =>
-                              handleSelectDueEntryForTodayDue(row.id, entry)
-                            }
-                            onChange={(t: string) => handleUpdateTodayDueRow(row.id, 'description', t)}
-                            placeholder="দোকান, কাস্টমারের নাম বা বাকি নং..."
-                            disabled={isLockedForEdit || row.isSavedToLedger}
-                          />
-                          {matchedCustomer && matchedCustomer.currentDue > 0 && (
-                            <span className="text-[10px] text-amber-800 font-medium block mt-0.5 pl-1">
-                              পূর্বের বাকি: {currency} {matchedCustomer.currentDue.toLocaleString()}
-                            </span>
-                          )}
-                        </div>
-
-                        {/* 2. Amount Input (Narrower, ~8 digits with commas) */}
-                        <div className="w-full sm:w-24 sm:w-28 shrink-0">
-                          <input
-                            ref={(el) => {
-                              todayDueAmountRefs.current[row.id] = el;
-                            }}
-                            type="text"
-                            inputMode="decimal"
-                            disabled={isLockedForEdit || row.isSavedToLedger}
-                            value={row.amount === 0 || row.amount === '' ? '' : row.amount}
-                            onChange={(e) =>
-                              handleUpdateTodayDueRow(
-                                row.id,
-                                'amount',
-                                sanitizeDecimalInput(e.target.value)
-                              )
-                            }
-                            onWheel={preventWheelChange}
-                            onKeyDown={(e) => {
-                              if (e.key === 'ArrowDown') {
-                                e.preventDefault();
-                                if (idx < todayDueRows.length - 1) {
-                                  todayDueAmountRefs.current[todayDueRows[idx + 1].id]?.focus();
-                                  todayDueAmountRefs.current[todayDueRows[idx + 1].id]?.select();
-                                }
-                                return;
-                              }
-                              if (e.key === 'ArrowUp') {
-                                e.preventDefault();
-                                if (idx > 0) {
-                                  todayDueAmountRefs.current[todayDueRows[idx - 1].id]?.focus();
-                                  todayDueAmountRefs.current[todayDueRows[idx - 1].id]?.select();
-                                }
-                                return;
-                              }
-                              if (e.key === 'ArrowLeft') {
-                                if (isCursorAtStart(e.currentTarget)) {
-                                  e.preventDefault();
-                                  todayDueCustomerRefs.current[row.id]?.focus();
-                                }
-                                return;
-                              }
-                              if (e.key === 'ArrowRight') {
-                                if (isCursorAtEnd(e.currentTarget)) {
-                                  e.preventDefault();
-                                  todayDueNoRefs.current[row.id]?.focus();
-                                  todayDueNoRefs.current[row.id]?.select();
-                                }
-                                return;
-                              }
-                            }}
-                            placeholder="টাকা (০.০০)"
-                            className="no-spinners w-full text-right rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-amber-900 focus:border-amber-500 focus:ring-1 focus:ring-amber-500 focus:outline-none disabled:bg-slate-50 transition-colors"
-                          />
-                        </div>
-
-                        {/* 3. বাকি নং (Editable Input: placeholder 'অটো', max 12 chars, English/Bengali digits converted) */}
-                        <div className="w-full sm:w-20 sm:w-24 shrink-0 relative">
-                          <input
-                            ref={(el) => {
-                              todayDueNoRefs.current[row.id] = el;
-                            }}
-                            type="text"
-                            maxLength={12}
-                            value={row.dueNo || ''}
-                            onChange={(e) => {
-                              const sanitized = sanitizeDueNumberInput(e.target.value);
-                              handleUpdateTodayDueRow(row.id, 'dueNo', sanitized);
-                              handleUpdateTodayDueRow(row.id, 'isManualDueNo', Boolean(sanitized));
-                              validateDueNumberRow(row.id, sanitized);
-                            }}
-                            onBlur={() => {
-                              if (row.dueNo) {
-                                validateDueNumberRow(row.id, row.dueNo);
-                                if (row.isSavedToLedger) {
-                                  handlePersistSavedDueNoChange(row);
-                                }
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'ArrowDown') {
-                                e.preventDefault();
-                                if (idx < todayDueRows.length - 1) {
-                                  todayDueNoRefs.current[todayDueRows[idx + 1].id]?.focus();
-                                  todayDueNoRefs.current[todayDueRows[idx + 1].id]?.select();
-                                }
-                                return;
-                              }
-                              if (e.key === 'ArrowUp') {
-                                e.preventDefault();
-                                if (idx > 0) {
-                                  todayDueNoRefs.current[todayDueRows[idx - 1].id]?.focus();
-                                  todayDueNoRefs.current[todayDueRows[idx - 1].id]?.select();
-                                }
-                                return;
-                              }
-                              if (e.key === 'ArrowLeft') {
-                                if (isCursorAtStart(e.currentTarget)) {
-                                  e.preventDefault();
-                                  todayDueAmountRefs.current[row.id]?.focus();
-                                  todayDueAmountRefs.current[row.id]?.select();
-                                }
-                                return;
-                              }
-                              if (e.key === 'ArrowRight' || e.key === 'Enter') {
-                                if (isCursorAtEnd(e.currentTarget) || e.key === 'Enter') {
                                   if (idx < todayDueRows.length - 1) {
+                                    todayDueAmountRefs.current[todayDueRows[idx + 1].id]?.focus();
+                                    todayDueAmountRefs.current[todayDueRows[idx + 1].id]?.select();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  if (idx > 0) {
+                                    todayDueAmountRefs.current[todayDueRows[idx - 1].id]?.focus();
+                                    todayDueAmountRefs.current[todayDueRows[idx - 1].id]?.select();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowLeft') {
+                                  if (isCursorAtStart(e.currentTarget)) {
                                     e.preventDefault();
-                                    todayDueCustomerRefs.current[todayDueRows[idx + 1].id]?.focus();
+                                    todayDueCustomerRefs.current[row.id]?.focus();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowRight') {
+                                  if (isCursorAtEnd(e.currentTarget)) {
+                                    e.preventDefault();
+                                    todayDueNoRefs.current[row.id]?.focus();
+                                    todayDueNoRefs.current[row.id]?.select();
+                                  }
+                                  return;
+                                }
+                              }}
+                              placeholder="টাকা (০.০০)"
+                              className="no-spinners w-full text-right rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-amber-900 focus:border-amber-500 focus:ring-1 focus:ring-amber-500 focus:outline-none disabled:bg-slate-50 transition-colors"
+                            />
+                          </div>
+
+                          {/* 3. বাকি নং */}
+                          <div className="w-full sm:w-16 lg:w-20 shrink-0 relative">
+                            <input
+                              ref={(el) => {
+                                todayDueNoRefs.current[row.id] = el;
+                              }}
+                              type="text"
+                              maxLength={12}
+                              disabled={isLockedForEdit}
+                              value={row.dueNo || ''}
+                              onChange={(e) => {
+                                const sanitized = sanitizeDueNumberInput(e.target.value);
+                                handleUpdateTodayDueRow(row.id, 'dueNo', sanitized);
+                                handleUpdateTodayDueRow(row.id, 'isManualDueNo', Boolean(sanitized));
+                                validateDueNumberRow(row.id, sanitized);
+                              }}
+                              onBlur={() => {
+                                if (row.dueNo) {
+                                  validateDueNumberRow(row.id, row.dueNo);
+                                  if (row.isSavedToLedger) {
+                                    handlePersistSavedDueNoChange(row);
                                   }
                                 }
-                                return;
-                              }
-                            }}
-                            placeholder="অটো"
-                            title="বাকি নং (খালি রাখলে স্বয়ংক্রিয় বসবে, অথবা টাইপ করুন)"
-                            className={`w-full text-center rounded-lg border px-1.5 py-1.5 text-[11px] font-mono font-bold focus:outline-none transition-colors ${
-                              dueNumberErrors[row.id]
-                                ? 'border-rose-500 bg-rose-50/70 text-rose-900 focus:ring-1 focus:ring-rose-500'
-                                : 'border-slate-300 bg-white text-slate-800 placeholder-slate-400 focus:border-amber-500 focus:ring-1 focus:ring-amber-500'
-                            }`}
-                          />
-                          {dueNumberErrors[row.id] && (
-                            <div className="absolute left-0 right-0 sm:left-auto sm:right-0 sm:w-64 top-full mt-1 z-30 p-2 rounded-lg bg-rose-50 border border-rose-300 shadow-md text-left">
-                              <p className="text-[11px] text-rose-700 font-semibold leading-tight mb-1.5">
-                                {dueNumberErrors[row.id]}
-                              </p>
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  if (idx < todayDueRows.length - 1) {
+                                    todayDueNoRefs.current[todayDueRows[idx + 1].id]?.focus();
+                                    todayDueNoRefs.current[todayDueRows[idx + 1].id]?.select();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  if (idx > 0) {
+                                    todayDueNoRefs.current[todayDueRows[idx - 1].id]?.focus();
+                                    todayDueNoRefs.current[todayDueRows[idx - 1].id]?.select();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowLeft') {
+                                  if (isCursorAtStart(e.currentTarget)) {
+                                    e.preventDefault();
+                                    todayDueAmountRefs.current[row.id]?.focus();
+                                    todayDueAmountRefs.current[row.id]?.select();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowRight' || e.key === 'Enter') {
+                                  if (isCursorAtEnd(e.currentTarget) || e.key === 'Enter') {
+                                    e.preventDefault();
+                                    todayDuePromisedRefs.current[row.id]?.focus();
+                                    todayDuePromisedRefs.current[row.id]?.select();
+                                  }
+                                  return;
+                                }
+                              }}
+                              placeholder="অটো"
+                              title="বাকি নং (খালি রাখলে স্বয়ংক্রিয় বসবে, অথবা টাইপ করুন)"
+                              className={`w-full text-center rounded-lg border px-1.5 py-1.5 text-[11px] font-mono font-bold focus:outline-none transition-colors disabled:bg-slate-50 ${
+                                dueNumberErrors[row.id]
+                                  ? 'border-rose-500 bg-rose-50/70 text-rose-900 focus:ring-1 focus:ring-rose-500'
+                                  : 'border-slate-300 bg-white text-slate-800 placeholder-slate-400 focus:border-amber-500 focus:ring-1 focus:ring-amber-500'
+                              }`}
+                            />
+                            {dueNumberErrors[row.id] && (
+                              <div className="absolute left-0 right-0 sm:left-auto sm:right-0 sm:w-64 top-full mt-1 z-30 p-2 rounded-lg bg-rose-50 border border-rose-300 shadow-md text-left">
+                                <p className="text-[11px] text-rose-700 font-semibold leading-tight mb-1.5">
+                                  {dueNumberErrors[row.id]}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAutoFillNextFreeDueNo(row.id)}
+                                  className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 px-2 py-0.5 rounded border border-amber-300 transition-colors cursor-pointer"
+                                >
+                                  <RotateCcw className="h-2.5 w-2.5" />
+                                  <span>পরবর্তী ফাঁকা নম্বর বসান</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* 4. পরিশোধের তারিখ */}
+                          <div className="w-full sm:w-28 shrink-0">
+                            <PromisedDatePicker
+                              variant="inline"
+                              value={row.promisedDate}
+                              todayDateStr={todayDateStr}
+                              disabled={isLockedForEdit}
+                              placeholder="পরিশোধ: __/__/__"
+                              useBengaliDigits={false}
+                              inputRefCallback={(el) => {
+                                todayDuePromisedRefs.current[row.id] = el;
+                              }}
+                              onChange={(newYmd) => handlePromisedDateChangeForTodayDue(row, newYmd)}
+                              onInputKeyDown={(e) => {
+                                if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  if (idx < todayDueRows.length - 1) {
+                                    todayDuePromisedRefs.current[todayDueRows[idx + 1].id]?.focus();
+                                    todayDuePromisedRefs.current[todayDueRows[idx + 1].id]?.select();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  if (idx > 0) {
+                                    todayDuePromisedRefs.current[todayDueRows[idx - 1].id]?.focus();
+                                    todayDuePromisedRefs.current[todayDueRows[idx - 1].id]?.select();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowLeft') {
+                                  if (isCursorAtStart(e.currentTarget)) {
+                                    e.preventDefault();
+                                    todayDueNoRefs.current[row.id]?.focus();
+                                    todayDueNoRefs.current[row.id]?.select();
+                                  }
+                                  return;
+                                }
+                                if (e.key === 'ArrowRight' || e.key === 'Enter') {
+                                  if (isCursorAtEnd(e.currentTarget) || e.key === 'Enter') {
+                                    if (idx < todayDueRows.length - 1) {
+                                      e.preventDefault();
+                                      todayDueCustomerRefs.current[todayDueRows[idx + 1].id]?.focus();
+                                    }
+                                  }
+                                  return;
+                                }
+                              }}
+                            />
+                          </div>
+
+                          {/* 5. Save / Status Badge */}
+                          <div className="w-12 lg:w-14 shrink-0 text-center flex justify-center">
+                            {row.isSavedToLedger ? (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-1 rounded-md">
+                                <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                                যুক্ত
+                              </span>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => handleAutoFillNextFreeDueNo(row.id)}
-                                className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 px-2 py-0.5 rounded border border-amber-300 transition-colors cursor-pointer"
+                                onClick={() => handleSaveTodayDueRowToLedger(row.id)}
+                                disabled={isLockedForEdit || !row.description.trim() || Number(row.amount) <= 0}
+                                className="w-full px-1.5 py-1.5 text-[11px] font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap shadow-xs"
+                                title="সেন্ট্রাল কাস্টমার লেজারে যোগ করুন"
                               >
-                                <RotateCcw className="h-2.5 w-2.5" />
-                                <span>পরবর্তী ফাঁকা নম্বর বসান</span>
+                                সেভ
                               </button>
-                            </div>
-                          )}
-                        </div>
+                            )}
+                          </div>
 
-                        {/* 4. Save / Status Badge */}
-                        <div className="w-14 sm:w-16 shrink-0 text-center flex justify-center">
-                          {row.isSavedToLedger ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-md">
-                              <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                              যুক্ত
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleSaveTodayDueRowToLedger(row.id)}
-                              disabled={isLockedForEdit || !row.description.trim() || Number(row.amount) <= 0}
-                              className="w-full px-2 py-1.5 text-[11px] font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap shadow-xs"
-                              title="সেন্ট্রাল কাস্টমার লেজারে যোগ করুন"
-                            >
-                              সেভ
-                            </button>
-                          )}
+                          {/* 6. Delete action (Desktop) */}
+                          <div className="hidden sm:flex w-5 justify-center shrink-0">
+                            {!isLockedForEdit && todayDueRows.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTodayDueRow(row.id)}
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
+                                title="মুছুন"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
-
-                        {/* 5. Delete action (Desktop) */}
-                        <div className="hidden sm:flex w-6 justify-center shrink-0">
-                          {!isLockedForEdit && todayDueRows.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteTodayDueRow(row.id)}
-                              className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
-                              title="মুছুন"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
+                        {isPromisedBeforeDueDate && (
+                          <div className="sm:pl-7 text-[10.5px] font-semibold text-amber-700 flex items-center gap-1">
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            <span>পরিশোধের তারিখ বাকির তারিখের আগে</span>
+                          </div>
+                        )}
                       </div>
                     );
                   })}

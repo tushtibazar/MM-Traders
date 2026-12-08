@@ -16,6 +16,7 @@ import html2canvas from 'html2canvas';
 import { useApp } from '../../context/AppContext';
 import { BusinessSettings, DailyAccountSheet, DailyAccountItem } from '../../types';
 import { formatDate, toBengaliDigits } from '../../utils/dateUtils';
+import { formatPromisedDateBn, normalizePromisedDateYmd } from '../../utils/promisedDateUtils';
 import { formatDueNumber, formatCompactDueNumber } from '../../utils/dueUtils';
 import { DENOMINATION_LIST } from './CashDenominationTable';
 import {
@@ -86,6 +87,7 @@ export const DailySalesPrintPreviewModal: React.FC<DailySalesPrintPreviewModalPr
             shopName: cust?.shopName,
             description: cust?.shopName || cust?.name || l.description,
             amount: l.debit,
+            promisedDate: l.promisedDate,
           };
         });
       }
@@ -1133,7 +1135,12 @@ export const DailySalesPrintPreviewModal: React.FC<DailySalesPrintPreviewModalPr
                                       {due.dueNo ? formatDueNumber(due.dueNo) : '—'}
                                     </td>
                                     <td className="py-[1.5px] px-1.5 text-slate-800 border-r border-amber-100 font-medium">
-                                      {formatCustomerShopName(due)}
+                                      <span>{formatCustomerShopName(due)}</span>
+                                      {normalizePromisedDateYmd(due.promisedDate) && (
+                                        <span className="ml-1 text-[7.5px] font-mono font-semibold text-amber-800 whitespace-nowrap">
+                                          (পরিশোধ: {formatPromisedDateBn(due.promisedDate)})
+                                        </span>
+                                      )}
                                     </td>
                                     <td className="py-[1.5px] px-1.5 text-right font-mono font-bold text-amber-950">
                                       {formatMoney(due.amount)}

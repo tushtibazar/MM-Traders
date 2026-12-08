@@ -1458,6 +1458,7 @@ export interface AllocatedDueItem {
   isPartiallyPaid: boolean;
   ledgerId?: string;
   sourceType?: 'ledger' | 'sheet' | 'general';
+  promisedDate?: string;
 }
 
 export interface CustomerDueAllocationResult {
@@ -1505,6 +1506,7 @@ export function calculateCustomerDueAllocation(
     isSettled: boolean;
     ledgerId?: string;
     sourceType: 'ledger' | 'sheet' | 'general';
+    promisedDate?: string;
   }
 
   const candidateDues: CandidateDue[] = [];
@@ -1546,6 +1548,7 @@ export function calculateCustomerDueAllocation(
           isSettled,
           ledgerId: l.id,
           sourceType: 'ledger',
+          promisedDate: l.promisedDate || undefined,
         });
       }
     }
@@ -1579,6 +1582,7 @@ export function calculateCustomerDueAllocation(
             isSettled: false,
             ledgerId: e.ledgerId,
             sourceType: 'sheet',
+            promisedDate: e.promisedDate || undefined,
           });
         }
       }
@@ -1695,6 +1699,7 @@ export function calculateCustomerDueAllocation(
     isPartiallyPaid: d.remaining > 0 && d.remaining < d.amount,
     ledgerId: d.ledgerId,
     sourceType: d.sourceType,
+    promisedDate: d.promisedDate,
   }));
 
   const outstandingDues = allDues.filter((d) => d.remainingAmount > 0);
@@ -1726,6 +1731,7 @@ export interface DueNumberIndexEntry {
   remainingAmount: number;
   isPaid: boolean;
   date: string;
+  promisedDate?: string;
 }
 
 /**
@@ -1883,6 +1889,7 @@ export function buildDueNumberSearchIndex(db: AppDatabase): DueNumberIndexEntry[
         remainingAmount,
         isPaid: remainingAmount <= 0,
         date: l.date || '',
+        promisedDate: l.promisedDate || undefined,
       });
     }
   }
@@ -1943,6 +1950,7 @@ export function buildDueNumberSearchIndex(db: AppDatabase): DueNumberIndexEntry[
           remainingAmount,
           isPaid: remainingAmount <= 0,
           date: s.date || '',
+          promisedDate: e.promisedDate || undefined,
         });
       }
     }

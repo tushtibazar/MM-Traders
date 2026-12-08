@@ -105,6 +105,7 @@ interface AppContextType {
     date: string;
     routeOrVan?: string;
     note?: string;
+    promisedDate?: string;
   }) => { customer: Customer; dueNo: string; ledgerEntry: CustomerLedgerEntry };
   recordDueCollection: (input: {
     dueId?: string;
@@ -154,9 +155,29 @@ interface AppContextType {
     newDueNo: string,
     reason?: string
   ) => { success: boolean; error?: string };
+  updateDuePromisedDate: (
+    target: {
+      ledgerId?: string;
+      dueId?: string;
+      dueRowId?: string;
+      dueNo?: string;
+      customerId?: string;
+      sheetId?: string;
+    },
+    newPromisedDate: string | undefined,
+    reason?: string
+  ) => { success: boolean; error?: string };
   updateCustomerDueNumbers: (
     customerId: string,
-    updates: Array<{ ledgerId?: string; oldDueNo: string; newDueNo: string; oldDate?: string; newDate?: string }>,
+    updates: Array<{
+      ledgerId?: string;
+      oldDueNo: string;
+      newDueNo: string;
+      oldDate?: string;
+      newDate?: string;
+      oldPromisedDate?: string;
+      newPromisedDate?: string;
+    }>,
     reason?: string
   ) => { success: boolean; updatedCount: number; error?: string };
   addDueMessageRecord: (record: Omit<DueMessageRecord, 'id' | 'createdAt'>) => DueMessageRecord;
@@ -970,6 +991,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     date: string;
     routeOrVan?: string;
     note?: string;
+    promisedDate?: string;
   }): { customer: Customer; dueNo: string; ledgerEntry: CustomerLedgerEntry } => {
     const amount = Number(input.amount) || 0;
     let targetCustomer: Customer | undefined;
@@ -1043,6 +1065,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       debit: amount,
       credit: 0,
       balance: customer.currentDue,
+      promisedDate: input.promisedDate?.trim() || undefined,
       createdAt: new Date().toISOString(),
     };
 
@@ -1715,27 +1738,185 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
+  const updateDuePromisedDate = (
+    target: {
+      ledgerId?: string;
+      dueId?: string;
+      dueRowId?: string;
+      dueNo?: string;
+      customerId?: string;
+      sheetId?: string;
+    },
+    newPromisedDate: string | undefined,
+    reason?: string
+  ): { success: boolean; error?: string } => {
+    const cleanNew = newPromisedDate && /^\d{4}-\d{2}-\d{2}$/.test(newPromisedDate.trim())
+      ? newPromisedDate.trim()
+      : undefined;
+    const normDueNo = target.dueNo ? normalizeDueNumber(target.dueNo) : '';
+
+    let foundAny = false;
+    let oldPromisedDate: string | undefined;
+    let targetCustId = target.customerId;
+    let targetCustName: string | undefined;
+    let resolvedDueNo = target.dueNo || '';
+    let resolvedSheetId = target.sheetId;
+    let resolvedLedgerId = target.ledgerId;
+    let resolvedDueId = target.dueId || target.dueRowId;
+
+    const updatedLedgers = (db.customerLedgers || []).map((l) => {
+      if (l.status === 'voided' || (Number(l.debit) || 0) <= 0) return l;
+      const ledgerNorm = normalizeDueNumber(l.dueNo || l.referenceId);
+      const isMatch =
+        (target.ledgerId && l.id === target.ledgerId) ||
+        (target.dueId && (l.dueId === target.dueId || l.id === target.dueId)) ||
+        (target.dueRowId && l.dueRowId === target.dueRowId) ||
+        (normDueNo &&
+          ledgerNorm === normDueNo &&
+          (!target.customerId || l.customerId === target.customerId));
+
+      if (isMatch) {
+        if (!foundAny) {
+          oldPromisedDate = l.promisedDate;
+        }
+        foundAny = true;
+        targetCustId = targetCustId || l.customerId;
+        targetCustName = targetCustName || l.customerName;
+        resolvedDueNo = resolvedDueNo || l.dueNo || l.referenceId || '';
+        resolvedSheetId = resolvedSheetId || l.sheetId;
+        resolvedLedgerId = resolvedLedgerId || l.id;
+        resolvedDueId = resolvedDueId || l.dueId || l.dueRowId;
+        return {
+          ...l,
+          promisedDate: cleanNew,
+        };
+      }
+      return l;
+    });
+
+    const nowIso = new Date().toISOString();
+    const updatedSheets = (db.dailySheets || []).map((s) => {
+      if (target.sheetId && s.id !== target.sheetId) return s;
+      let sheetChanged = false;
+      const updatedTodayDue = (s.todayDueEntries || []).map((e) => {
+        const entryNorm = normalizeDueNumber(e.dueNo);
+        const isMatch =
+          (target.ledgerId && e.ledgerId === target.ledgerId) ||
+          (target.dueId && (e.dueId === target.dueId || e.id === target.dueId)) ||
+          (target.dueRowId && e.id === target.dueRowId) ||
+          (normDueNo &&
+            entryNorm === normDueNo &&
+            (!target.customerId || !e.customerId || e.customerId === target.customerId));
+
+        if (isMatch) {
+          if (!foundAny) {
+            oldPromisedDate = e.promisedDate;
+          }
+          foundAny = true;
+          sheetChanged = true;
+          targetCustId = targetCustId || e.customerId;
+          targetCustName = targetCustName || e.shopName || e.customerName;
+          resolvedDueNo = resolvedDueNo || e.dueNo || '';
+          resolvedSheetId = resolvedSheetId || s.id;
+          resolvedDueId = resolvedDueId || e.dueId || e.id;
+          return {
+            ...e,
+            promisedDate: cleanNew,
+          };
+        }
+        return e;
+      });
+      if (sheetChanged) {
+        return {
+          ...s,
+          todayDueEntries: updatedTodayDue,
+          updatedAt: nowIso,
+        };
+      }
+      return s;
+    });
+
+    if (!foundAny) {
+      return { success: false, error: 'সংশ্লিষ্ট বাকি এন্ট্রি খুঁজে পাওয়া যায়নি' };
+    }
+
+    if ((oldPromisedDate || '') === (cleanNew || '')) {
+      return { success: true };
+    }
+
+    if (!targetCustName && targetCustId) {
+      const c = (db.customers || []).find((cust) => cust.id === targetCustId);
+      if (c) targetCustName = c.shopName || c.name;
+    }
+
+    const auditEntry: DueNumberAuditEntry = {
+      id: `audit-pdate-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      auditType: 'promised_date',
+      oldDueNo: resolvedDueNo,
+      newDueNo: resolvedDueNo,
+      oldPromisedDate: oldPromisedDate || '',
+      newPromisedDate: cleanNew || '',
+      customerId: targetCustId,
+      customerName: targetCustName,
+      sheetId: resolvedSheetId,
+      ledgerId: resolvedLedgerId,
+      dueId: resolvedDueId,
+      date: nowIso.slice(0, 10),
+      changedAt: nowIso,
+      changedBy: currentUser.name || 'মালিক',
+      reason:
+        reason ||
+        `পরিশোধের তারিখ পরিবর্তন (${oldPromisedDate || 'নেই'} -> ${cleanNew || 'নেই'})`,
+    };
+
+    updateDb({
+      ...db,
+      customerLedgers: updatedLedgers,
+      dailySheets: updatedSheets,
+      dueNumberAuditTrail: [auditEntry, ...(db.dueNumberAuditTrail || [])],
+    });
+
+    return { success: true };
+  };
+
   const updateCustomerDueNumbers = (
     customerId: string,
-    updates: Array<{ ledgerId?: string; oldDueNo: string; newDueNo: string; oldDate?: string; newDate?: string }>,
+    updates: Array<{
+      ledgerId?: string;
+      oldDueNo: string;
+      newDueNo: string;
+      oldDate?: string;
+      newDate?: string;
+      oldPromisedDate?: string;
+      newPromisedDate?: string;
+    }>,
     reason?: string
   ): { success: boolean; updatedCount: number; error?: string } => {
     const cust = db.customers.find((c) => c.id === customerId);
     const custName = cust ? (cust.shopName || cust.name) : 'কাস্টমার';
 
-    // Filter to changed items: either number changed or date changed
+    // Filter to changed items: number, due date, or promised date changed
     const validChanges = updates
-      .map((u) => ({
-        ledgerId: u.ledgerId,
-        oldDueNo: u.oldDueNo.trim(),
-        newDueNo: sanitizeDueNumberInput(u.newDueNo),
-        oldDate: u.oldDate?.trim(),
-        newDate: u.newDate?.trim(),
-      }))
+      .map((u) => {
+        const hasPromisedField = 'newPromisedDate' in u || 'oldPromisedDate' in u;
+        const cleanOldPromised = u.oldPromisedDate?.trim() || undefined;
+        const cleanNewPromised = u.newPromisedDate?.trim() || undefined;
+        return {
+          ledgerId: u.ledgerId,
+          oldDueNo: u.oldDueNo.trim(),
+          newDueNo: sanitizeDueNumberInput(u.newDueNo),
+          oldDate: u.oldDate?.trim(),
+          newDate: u.newDate?.trim(),
+          hasPromisedField,
+          oldPromisedDate: cleanOldPromised,
+          newPromisedDate: cleanNewPromised,
+        };
+      })
       .filter((u) => {
         const numChanged = u.newDueNo && normalizeDueNumber(u.oldDueNo) !== normalizeDueNumber(u.newDueNo);
         const dateChanged = u.newDate && u.oldDate && u.newDate !== u.oldDate;
-        return numChanged || dateChanged;
+        const promisedChanged = u.hasPromisedField && (u.oldPromisedDate || '') !== (u.newPromisedDate || '');
+        return numChanged || dateChanged || promisedChanged;
       });
 
     if (validChanges.length === 0) {
@@ -1789,17 +1970,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nowIso = new Date().toISOString();
 
     for (const change of validChanges) {
-      const { ledgerId, oldDueNo, newDueNo, oldDate, newDate } = change;
-      const numChanged = newDueNo && normalizeDueNumber(oldDueNo) !== normalizeDueNumber(newDueNo);
+      const {
+        ledgerId,
+        oldDueNo,
+        newDueNo,
+        oldDate,
+        newDate,
+        hasPromisedField,
+        oldPromisedDate,
+        newPromisedDate,
+      } = change;
+      const numChanged = Boolean(newDueNo && normalizeDueNumber(oldDueNo) !== normalizeDueNumber(newDueNo));
       const dateChanged = Boolean(newDate && oldDate && newDate !== oldDate);
+      const promisedChanged = hasPromisedField && (oldPromisedDate || '') !== (newPromisedDate || '');
 
       // Update matching ledgers
       updatedLedgers = updatedLedgers.map((l) => {
         const isMatch = (ledgerId && l.id === ledgerId) ||
-          (oldDueNo && (l.referenceId === oldDueNo || l.dueNo === oldDueNo));
+          (oldDueNo && l.customerId === customerId && (l.referenceId === oldDueNo || l.dueNo === oldDueNo));
         if (isMatch) {
           const effectiveDueNo = numChanged ? newDueNo : (l.referenceId || oldDueNo);
           const effectiveDate = (dateChanged && newDate) ? newDate : l.date;
+          const effectivePromisedDate = promisedChanged ? newPromisedDate : l.promisedDate;
           const oldRef = l.referenceId || oldDueNo;
           let newDesc = l.description;
           if (numChanged && oldRef && newDesc) {
@@ -1810,30 +2002,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             referenceId: effectiveDueNo,
             dueNo: effectiveDueNo,
             date: effectiveDate,
+            promisedDate: effectivePromisedDate,
             description: newDesc,
           };
         }
         return l;
       });
 
-      // Update matching daily sheets (for due numbers)
-      if (numChanged) {
+      // Update matching daily sheets (for due numbers and/or promised dates)
+      if (numChanged || promisedChanged) {
         updatedSheets = updatedSheets.map((s) => {
           let sheetChanged = false;
           const updatedTodayDue = (s.todayDueEntries || []).map((e) => {
-            if (e.dueNo === oldDueNo) {
+            const entryMatch =
+              (ledgerId && e.ledgerId === ledgerId) ||
+              (oldDueNo &&
+                (!e.customerId || e.customerId === customerId) &&
+                e.dueNo === oldDueNo);
+            if (entryMatch) {
               sheetChanged = true;
-              return { ...e, dueNo: newDueNo };
+              return {
+                ...e,
+                ...(numChanged ? { dueNo: newDueNo } : {}),
+                ...(promisedChanged ? { promisedDate: newPromisedDate } : {}),
+              };
             }
             return e;
           });
-          const updatedDueCollection = (s.dueCollectionEntries || []).map((e) => {
-            if (e.dueNo === oldDueNo) {
-              sheetChanged = true;
-              return { ...e, dueNo: newDueNo };
-            }
-            return e;
-          });
+          const updatedDueCollection = numChanged
+            ? (s.dueCollectionEntries || []).map((e) => {
+                if (e.dueNo === oldDueNo && (!e.customerId || e.customerId === customerId)) {
+                  sheetChanged = true;
+                  return { ...e, dueNo: newDueNo };
+                }
+                return e;
+              })
+            : (s.dueCollectionEntries || []);
           if (sheetChanged) {
             return {
               ...s,
@@ -1846,29 +2050,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
 
-      // Create audit trail entry
-      const auditReason = reason || (
-        numChanged && dateChanged
-          ? `বাকি নম্বর (${oldDueNo} -> ${newDueNo}) ও বাকির তারিখ (${oldDate} -> ${newDate}) পরিবর্তন`
-          : dateChanged
-          ? `বাকির তারিখ পরিবর্তন (${oldDate} -> ${newDate})`
-          : 'কাস্টমার এডিট পপআপ থেকে বাকি নম্বর পরিবর্তন'
-      );
+      // Create audit trail entries
+      if (numChanged || dateChanged) {
+        const auditReason = reason || (
+          numChanged && dateChanged
+            ? `বাকি নম্বর (${oldDueNo} -> ${newDueNo}) ও বাকির তারিখ (${oldDate} -> ${newDate}) পরিবর্তন`
+            : dateChanged
+            ? `বাকির তারিখ পরিবর্তন (${oldDate} -> ${newDate})`
+            : 'কাস্টমার এডিট পপআপ থেকে বাকি নম্বর পরিবর্তন'
+        );
 
-      newAuditEntries.push({
-        id: `audit-due-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        oldDueNo,
-        newDueNo: numChanged ? newDueNo : oldDueNo,
-        oldDate,
-        newDate,
-        ledgerId,
-        customerId,
-        customerName: custName,
-        date: today,
-        changedAt: nowIso,
-        changedBy: currentUser.name || 'মালিক',
-        reason: auditReason,
-      });
+        newAuditEntries.push({
+          id: `audit-due-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          auditType: numChanged ? 'due_number' : 'due_date',
+          oldDueNo,
+          newDueNo: numChanged ? newDueNo : oldDueNo,
+          oldDate,
+          newDate,
+          ledgerId,
+          customerId,
+          customerName: custName,
+          date: today,
+          changedAt: nowIso,
+          changedBy: currentUser.name || 'মালিক',
+          reason: auditReason,
+        });
+      }
+
+      if (promisedChanged) {
+        newAuditEntries.push({
+          id: `audit-pdate-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          auditType: 'promised_date',
+          oldDueNo: numChanged ? newDueNo : oldDueNo,
+          newDueNo: numChanged ? newDueNo : oldDueNo,
+          oldPromisedDate: oldPromisedDate || '',
+          newPromisedDate: newPromisedDate || '',
+          ledgerId,
+          customerId,
+          customerName: custName,
+          date: today,
+          changedAt: nowIso,
+          changedBy: currentUser.name || 'মালিক',
+          reason: `কাস্টমার এডিট পপআপ থেকে পরিশোধের তারিখ পরিবর্তন (${oldPromisedDate || 'নেই'} -> ${newPromisedDate || 'নেই'})`,
+        });
+      }
     }
 
     updateDb({
@@ -2351,6 +2576,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     for (const r of validDueRows) {
       const amt = Number(r.amount) || 0;
+      const cleanPromisedDate = r.promisedDate?.trim() || undefined;
       let finalDueNo = r.dueNo ? sanitizeDueNumberInput(r.dueNo) : '';
       const stableDueId = r.dueId || r.id;
 
@@ -2432,6 +2658,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (oldLedger.dueNo && finalDueNo && oldLedger.dueNo !== finalDueNo) {
           newAuditEntries.push({
             id: `audit-due-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            auditType: 'due_number',
             oldDueNo: oldLedger.dueNo,
             newDueNo: finalDueNo,
             customerId: cust.id,
@@ -2446,6 +2673,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
 
+        // Audit trail if promisedDate changed
+        if ((oldLedger.promisedDate || '') !== (cleanPromisedDate || '')) {
+          newAuditEntries.push({
+            id: `audit-pdate-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            auditType: 'promised_date',
+            oldDueNo: finalDueNo || oldLedger.dueNo || '',
+            newDueNo: finalDueNo || oldLedger.dueNo || '',
+            oldPromisedDate: oldLedger.promisedDate || '',
+            newPromisedDate: cleanPromisedDate || '',
+            customerId: cust.id,
+            customerName: cust.name,
+            sheetId,
+            ledgerId,
+            dueId: stableDueId,
+            date: newSheet.date,
+            changedAt: nowIso,
+            changedBy: currentUser.name || 'মালিক',
+            reason: `দৈনিক হিসাব থেকে পরিশোধের তারিখ পরিবর্তন (${oldLedger.promisedDate || 'নেই'} -> ${cleanPromisedDate || 'নেই'})`,
+          });
+        }
+
         updatedCustomerLedgers[existingLedgerIdx] = {
           ...oldLedger,
           referenceId: finalDueNo,
@@ -2456,6 +2704,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           sheetId: sheetId,
           dueRowId: stableDueId,
           dueId: stableDueId,
+          promisedDate: cleanPromisedDate,
           description: `দৈনিক হিসাব বাকি #${finalDueNo}${newSheet.routeOrVan ? ` (${newSheet.routeOrVan})` : ''}`,
           status: 'active',
         };
@@ -2477,6 +2726,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           debit: amt,
           credit: 0,
           balance: cust.currentDue + amt,
+          promisedDate: cleanPromisedDate,
           status: 'active',
           createdAt: nowIso,
         };
@@ -2499,6 +2749,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         shopName: cust.shopName,
         amount: amt,
         ledgerId: ledgerId,
+        promisedDate: cleanPromisedDate,
         isSavedToLedger: amt > 0,
       });
     }
@@ -3423,6 +3674,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         settleDueEntry,
         voidDueEntry,
         updateDueNumber,
+        updateDuePromisedDate,
         updateCustomerDueNumbers,
         addDueMessageRecord,
         addSavedRecipient,

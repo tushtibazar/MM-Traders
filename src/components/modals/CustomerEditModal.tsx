@@ -22,7 +22,9 @@ import {
 } from 'lucide-react';
 import { Customer } from '../../types';
 import { useApp } from '../../context/AppContext';
+import { PromisedDatePicker } from '../common/PromisedDatePicker';
 import { formatDate, toBengaliDigits } from '../../utils/dateUtils';
+import { normalizePromisedDateYmd } from '../../utils/promisedDateUtils';
 import {
   formatDueNumber,
   sanitizeDueNumberInput,
@@ -46,7 +48,7 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const { db, updateCustomerWithCorrection, updateCustomerDueNumbers, currentUser } = useApp();
+  const { db, todayDateStr, updateCustomerWithCorrection, updateCustomerDueNumbers, currentUser } = useApp();
   const currency = db.settings.currency || '৳';
 
   // Form Fields
@@ -193,6 +195,7 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
   // Due Number & Date Editing States (No PIN needed)
   const [dueNumberInputs, setDueNumberInputs] = useState<Record<string, string>>({});
   const [dueDateInputs, setDueDateInputs] = useState<Record<string, string>>({});
+  const [promisedDateInputs, setPromisedDateInputs] = useState<Record<string, string>>({});
   const [dueNumberErrors, setDueNumberErrors] = useState<Record<string, string>>({});
   const [dueSaveSuccessMsg, setDueSaveSuccessMsg] = useState('');
   const [dueSaveErrorMsg, setDueSaveErrorMsg] = useState('');
@@ -203,12 +206,15 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
     if (customer && isOpen) {
       const initialMap: Record<string, string> = {};
       const initialDateMap: Record<string, string> = {};
+      const initialPromisedMap: Record<string, string> = {};
       customerDues.forEach((d) => {
         initialMap[d.id] = d.referenceId || '';
         initialDateMap[d.id] = d.date || '';
+        initialPromisedMap[d.id] = normalizePromisedDateYmd(d.promisedDate) || '';
       });
       setDueNumberInputs(initialMap);
       setDueDateInputs(initialDateMap);
+      setPromisedDateInputs(initialPromisedMap);
       setDueNumberErrors({});
       setDueSaveSuccessMsg('');
       setDueSaveErrorMsg('');
@@ -327,22 +333,38 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
       return;
     }
 
-    // 4. Collect changed updates (both number changes and date changes for non-sheet dues)
-    const updates: { ledgerId: string; oldDueNo: string; newDueNo: string; oldDate?: string; newDate?: string }[] = [];
+    // 4. Collect changed updates (due number, due date for non-sheet dues, and promisedDate for all dues)
+    const updates: {
+      ledgerId: string;
+      oldDueNo: string;
+      newDueNo: string;
+      oldDate?: string;
+      newDate?: string;
+      oldPromisedDate?: string;
+      newPromisedDate?: string;
+    }[] = [];
     customerDues.forEach((due) => {
       const isFromSheet = Boolean(due.sheetId || (due.id && due.id.startsWith('sheet-')) || (due.description && due.description.includes('ডেইলি হিসাব')));
       const effNo = effectiveMap[due.id];
       const typedDate = dueDateInputs[due.id] ? dueDateInputs[due.id].trim() : due.date;
       const numChanged = effNo && effNo !== (due.referenceId || '');
       const dateChanged = !isFromSheet && Boolean(typedDate && typedDate !== due.date);
+      const origPromised = normalizePromisedDateYmd(due.promisedDate) || '';
+      const nextPromised =
+        promisedDateInputs[due.id] !== undefined
+          ? normalizePromisedDateYmd(promisedDateInputs[due.id]) || ''
+          : origPromised;
+      const promisedChanged = origPromised !== nextPromised;
 
-      if (numChanged || dateChanged) {
+      if (numChanged || dateChanged || promisedChanged) {
         updates.push({
           ledgerId: due.id,
           oldDueNo: due.referenceId || '',
           newDueNo: effNo || (due.referenceId || ''),
           oldDate: due.date,
           newDate: dateChanged ? typedDate : undefined,
+          oldPromisedDate: origPromised,
+          newPromisedDate: promisedChanged ? nextPromised : undefined,
         });
       }
     });
@@ -357,17 +379,17 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
       const res = updateCustomerDueNumbers(
         customer.id,
         updates,
-        'কাস্টমার এডিট পপআপ থেকে বাকি নং পরিবর্তন'
+        'কাস্টমার এডিট পপআপ থেকে বাকি নম্বর ও তারিখ পরিবর্তন'
       );
       if (!res.success) {
-        setDueSaveErrorMsg(res.error || 'বাকি নম্বর সংরক্ষণ করতে ব্যর্থ হয়েছে');
+        setDueSaveErrorMsg(res.error || 'বাকি নম্বর ও তারিখ সংরক্ষণ করতে ব্যর্থ হয়েছে');
         setIsSavingDueNumbers(false);
         return;
       }
 
-      setDueSaveSuccessMsg('✅ বাকি নম্বর সফলভাবে আপডেট করা হয়েছে!');
+      setDueSaveSuccessMsg('✅ বাকি নম্বর ও তারিখ সফলভাবে আপডেট করা হয়েছে!');
       if (onSuccess) {
-        onSuccess(`কাস্টমার "${customer.shopName || customer.name}"-এর বাকি নম্বর সফলভাবে সেভ করা হয়েছে!`);
+        onSuccess(`কাস্টমার "${customer.shopName || customer.name}"-এর বাকি নম্বর ও তারিখ সফলভাবে সেভ করা হয়েছে!`);
       }
       setTimeout(() => {
         setDueSaveSuccessMsg('');
@@ -727,7 +749,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                     <thead className="bg-amber-100/60 sticky top-0 z-10 text-[11px] font-bold text-amber-950 uppercase border-b border-amber-200">
                       <tr>
                         <th className="py-2 px-2.5 text-center w-10">ক্রমিক</th>
-                        <th className="py-2 px-3">তারিখ</th>
+                        <th className="py-2 px-3">বাকির তারিখ</th>
+                        <th className="py-2 px-3">পরিশোধের তারিখ</th>
                         <th className="py-2 px-3 text-right">টাকা</th>
                         <th className="py-2 px-3">রুট</th>
                         <th className="py-2 px-3 min-w-[170px]">বাকি নং</th>
@@ -743,6 +766,10 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
 
                         const isFromSheet = Boolean(due.sheetId || (due.id && due.id.startsWith('sheet-')) || (due.description && due.description.includes('ডেইলি হিসাব')));
                         const dateVal = dueDateInputs[due.id] !== undefined ? dueDateInputs[due.id] : due.date;
+                        const promisedDateVal =
+                          promisedDateInputs[due.id] !== undefined
+                            ? promisedDateInputs[due.id]
+                            : normalizePromisedDateYmd(due.promisedDate) || '';
 
                         return (
                           <tr
@@ -778,6 +805,19 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                                   />
                                 </div>
                               )}
+                            </td>
+                            <td className="py-2 px-2.5 whitespace-nowrap">
+                              <PromisedDatePicker
+                                variant="cell"
+                                value={promisedDateVal}
+                                todayDateStr={todayDateStr}
+                                isPaid={isSettled}
+                                onChange={(newYmd) => {
+                                  setPromisedDateInputs((prev) => ({ ...prev, [due.id]: newYmd || '' }));
+                                  setDueSaveErrorMsg('');
+                                  setDueSaveSuccessMsg('');
+                                }}
+                              />
                             </td>
                             <td className="py-2.5 px-3 text-right whitespace-nowrap font-mono font-bold text-rose-700">
                               {currency} {(due.debit || 0).toLocaleString()}
@@ -848,10 +888,10 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                   </table>
                 </div>
 
-                {/* Save Due Numbers Only Button */}
+                {/* Save Due Numbers & Dates Button */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                   <p className="text-[11px] text-slate-500 font-bengali">
-                    💡 খালি রাখলে পূর্বের নম্বর অপরিবর্তিত থাকবে। নম্বর পরিবর্তন বা অদলবদলে পিন প্রয়োজন নেই।
+                    💡 খালি রাখলে পূর্বের নম্বর অপরিবর্তিত থাকবে। নম্বর, বাকির তারিখ ও পরিশোধের তারিখ পরিবর্তনে পিন প্রয়োজন নেই।
                   </p>
                   <button
                     type="button"
@@ -861,7 +901,7 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                     className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer disabled:opacity-50 active:scale-95 shrink-0"
                   >
                     <Check className="h-4 w-4" />
-                    <span>{isSavingDueNumbers ? 'সেভ হচ্ছে...' : 'নম্বর সেভ করুন'}</span>
+                    <span>{isSavingDueNumbers ? 'সেভ হচ্ছে...' : 'নম্বর ও তারিখ সেভ করুন'}</span>
                   </button>
                 </div>
               </div>

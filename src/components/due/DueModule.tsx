@@ -53,11 +53,22 @@ import {
   searchDueNumberIndex,
   searchCustomersAndDues,
   DueNumberIndexEntry,
+  calculateCustomerDueAllocation,
 } from '../../utils/dueUtils';
+import {
+  getCustomerPromisedDateSummary,
+  getPromisedDateStatus,
+  isPromisedDateInThisWeek,
+  comparePromisedDatesAsc,
+  formatPromisedDateBn,
+  normalizePromisedDateYmd,
+  CustomerPromisedDateSummary,
+} from '../../utils/promisedDateUtils';
 import { formatMessageDateTime } from '../../utils/shareUtils';
 import { generateDueReportPDF } from '../../services/pdfGenerator';
 import { Customer, CustomerLedgerEntry } from '../../types';
 import { PinPromptModal } from '../modals/PinPromptModal';
+import { PromisedDatePicker } from '../common/PromisedDatePicker';
 import { DueSmartSearch, DueSearchResultItem } from '../common/DueSmartSearch';
 import { DueCollectionConfirmModal } from '../modals/DueCollectionConfirmModal';
 import { DuePrintPreviewModal } from './DuePrintPreviewModal';
@@ -100,6 +111,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
     deleteCustomer,
     updateCustomer,
     updateDueNumber,
+    updateDuePromisedDate,
   } = useApp();
 
   const isOwner = currentUser.role === 'owner';
@@ -164,7 +176,12 @@ export const DueModule: React.FC<DueModuleProps> = ({
 
   // Customer List Filters & View Modes
   const [activeCustomerViewMode, setActiveCustomerViewMode] = useState<'by_customer' | 'by_due'>('by_customer');
-  const [customerSortBy, setCustomerSortBy] = useState<'due_no' | 'amount_desc' | 'amount_asc' | 'name'>('due_no');
+  const [customerSortBy, setCustomerSortBy] = useState<
+    'due_no' | 'amount_desc' | 'amount_asc' | 'name' | 'promised_date'
+  >('due_no');
+  const [promisedDateFilter, setPromisedDateFilter] = useState<
+    'all' | 'today' | 'this_week' | 'overdue' | 'no_date'
+  >('all');
   const [showPaidDues, setShowPaidDues] = useState<boolean>(false);
   const [dueRangeMin, setDueRangeMin] = useState<string>('');
   const [dueRangeMax, setDueRangeMax] = useState<string>('');
@@ -399,6 +416,23 @@ export const DueModule: React.FC<DueModuleProps> = ({
     return map;
   }, [customerDueNumbersInfoMap]);
 
+  // Customer earliest promisedDate summary + FIFO paid set across outstanding dues
+  const { customerPromisedSummaryMap, fifoPaidDueKeys } = useMemo(() => {
+    const summaryMap = new Map<string, CustomerPromisedDateSummary>();
+    const paidKeys = new Set<string>();
+    db.customers.forEach((c) => {
+      summaryMap.set(c.id, getCustomerPromisedDateSummary(c, db));
+      const alloc = calculateCustomerDueAllocation(c, db);
+      alloc.allDues.forEach((d) => {
+        if (d.isPaid) {
+          if (d.id) paidKeys.add(d.id);
+          if (d.rawDueNo) paidKeys.add(`${c.id}::${normalizeDueNumber(d.rawDueNo)}`);
+        }
+      });
+    });
+    return { customerPromisedSummaryMap: summaryMap, fifoPaidDueKeys: paidKeys };
+  }, [db]);
+
   // "সময় অনুযায়ী বাকি" live read-only single-pass summary (respects Route & SR filters, ignores search text)
   const duesByPeriodSummary = useMemo(() => {
     return computeDuesByPeriodSummary(db, {
@@ -503,8 +537,8 @@ export const DueModule: React.FC<DueModuleProps> = ({
     }, 50);
   };
 
-  // 1. Filtered and sorted customers ("কাস্টমার অনুযায়ী" view)
-  const filteredCustomers = useMemo(() => {
+  // 1. Base filtered customers (before promisedDateFilter & sorting)
+  const baseFilteredCustomers = useMemo(() => {
     let list = db.customers.filter((c) => c.status === 'active');
 
     // SR restriction
@@ -575,9 +609,60 @@ export const DueModule: React.FC<DueModuleProps> = ({
       list = list.filter((c) => periodMatchingCustomerIds.has(c.id));
     }
 
-    // Sorting: customer position uses their LAST (largest) due number ascending when customerSortBy === 'due_no'
-    return list.sort((a, b) => {
-      if (customerSortBy === 'due_no') {
+    return list;
+  }, [
+    db.customers,
+    isOwner,
+    currentUser,
+    selectedSrFilter,
+    selectedRouteFilter,
+    customerRouteMap,
+    customerDueNumbersInfoMap,
+    dueRangeMin,
+    dueRangeMax,
+    searchQuery,
+    periodMatchingCustomerIds,
+    db.customerLedgers,
+    db.dailySheets,
+    db.salesRepresentatives,
+  ]);
+
+  const weekStartDay = db.settings.weekStartDay || 'saturday';
+
+  const filteredCustomers = useMemo(() => {
+    let list = baseFilteredCustomers;
+    if (promisedDateFilter !== 'all') {
+      list = list.filter((c) => {
+        if ((c.currentDue || 0) <= 0) return false;
+        const summary = customerPromisedSummaryMap.get(c.id);
+        if (promisedDateFilter === 'no_date') {
+          return !summary?.earliestDate;
+        }
+        if (!summary || summary.entries.length === 0) return false;
+        if (promisedDateFilter === 'today') {
+          return summary.entries.some((e) => e.promisedDate === todayDateStr);
+        }
+        if (promisedDateFilter === 'this_week') {
+          return summary.entries.some((e) =>
+            isPromisedDateInThisWeek(e.promisedDate, todayDateStr, weekStartDay, false)
+          );
+        }
+        if (promisedDateFilter === 'overdue') {
+          return summary.entries.some((e) => e.promisedDate < todayDateStr);
+        }
+        return true;
+      });
+    }
+
+    return [...list].sort((a, b) => {
+      if (customerSortBy === 'promised_date') {
+        const pA = a.currentDue > 0 ? customerPromisedSummaryMap.get(a.id)?.earliestDate : undefined;
+        const pB = b.currentDue > 0 ? customerPromisedSummaryMap.get(b.id)?.earliestDate : undefined;
+        const comp = comparePromisedDatesAsc(pA, pB);
+        if (comp !== 0) return comp;
+        if (b.currentDue !== a.currentDue) return b.currentDue - a.currentDue;
+        return (a.shopName || a.name).localeCompare(b.shopName || b.name, 'bn');
+      } else if (customerSortBy === 'due_no') {
         const infoA = customerDueNumbersInfoMap.get(a.id);
         const infoB = customerDueNumbersInfoMap.get(b.id);
         const lastA = infoA?.lastDueNo;
@@ -602,42 +687,40 @@ export const DueModule: React.FC<DueModuleProps> = ({
       return sortOrder === 'desc' ? b.currentDue - a.currentDue : a.currentDue - b.currentDue;
     });
   }, [
-    db.customers,
-    isOwner,
-    currentUser,
-    selectedSrFilter,
-    selectedRouteFilter,
-    customerRouteMap,
-    customerDueNumbersInfoMap,
-    dueRangeMin,
-    dueRangeMax,
-    searchQuery,
-    periodMatchingCustomerIds,
+    baseFilteredCustomers,
+    promisedDateFilter,
+    customerPromisedSummaryMap,
+    todayDateStr,
+    weekStartDay,
     customerSortBy,
+    customerDueNumbersInfoMap,
     sortOrder,
-    db.customerLedgers,
-    db.dailySheets,
   ]);
 
-  // 2. Filtered flat dues list ("বাকি নং অনুযায়ী" view: one row per due)
-  const flatDueList = useMemo(() => {
-    interface FlatDue {
-      id: string;
-      dueNo: string;
-      rawDueNo: string;
-      customerId: string;
-      customerName: string;
-      shopName: string;
-      phone: string;
-      address: string;
-      assignedSrName: string;
-      routes: string[];
-      date?: string;
-      amount: number;
-      isPaid: boolean;
-      ledgerId?: string;
-    }
+  // 2. Base flat dues list (before promisedDateFilter & sorting)
+  interface FlatDue {
+    id: string;
+    dueId?: string;
+    sheetId?: string;
+    dueRowId?: string;
+    dueNo: string;
+    rawDueNo: string;
+    customerId: string;
+    customerName: string;
+    shopName: string;
+    phone: string;
+    address: string;
+    assignedSrName: string;
+    routes: string[];
+    date?: string;
+    promisedDate?: string;
+    amount: number;
+    isPaid: boolean;
+    isEffectivelyPaid: boolean;
+    ledgerId?: string;
+  }
 
+  const baseFlatDueList = useMemo(() => {
     const result: FlatDue[] = [];
     const custMap = new Map(db.customers.map((c) => [c.id, c]));
 
@@ -653,8 +736,16 @@ export const DueModule: React.FC<DueModuleProps> = ({
       const isPaid = l.status === 'settled';
       if (!showPaidDues && isPaid) return;
 
+      const isEffectivelyPaid =
+        isPaid ||
+        fifoPaidDueKeys.has(l.id) ||
+        (cust ? fifoPaidDueKeys.has(`${cust.id}::${normalizeDueNumber(refNo)}`) || (cust.currentDue || 0) <= 0 : false);
+
       result.push({
         id: l.id,
+        dueId: l.dueId || l.id,
+        sheetId: l.sheetId,
+        dueRowId: l.dueRowId,
         dueNo: formatDueNumber(refNo),
         rawDueNo: refNo,
         customerId: l.customerId,
@@ -665,8 +756,10 @@ export const DueModule: React.FC<DueModuleProps> = ({
         assignedSrName: cust?.assignedSrName || '-',
         routes,
         date: l.date,
+        promisedDate: normalizePromisedDateYmd(l.promisedDate),
         amount: Number(l.debit) || 0,
         isPaid,
+        isEffectivelyPaid,
         ledgerId: l.id,
       });
     });
@@ -680,9 +773,15 @@ export const DueModule: React.FC<DueModuleProps> = ({
 
         const cust = e.customerId ? custMap.get(e.customerId) : null;
         const routes = cust ? Array.from(customerRouteMap.get(cust.id) || []) : (s.routeOrVan ? [s.routeOrVan] : []);
+        const isEffectivelyPaid = Boolean(
+          cust && (fifoPaidDueKeys.has(`${cust.id}::${normalizeDueNumber(e.dueNo)}`) || (cust.currentDue || 0) <= 0)
+        );
 
         result.push({
           id: e.id,
+          dueId: e.dueId || e.id,
+          sheetId: s.id,
+          dueRowId: e.id,
           dueNo: formatDueNumber(e.dueNo),
           rawDueNo: e.dueNo,
           customerId: e.customerId || '',
@@ -693,8 +792,10 @@ export const DueModule: React.FC<DueModuleProps> = ({
           assignedSrName: cust?.assignedSrName || '-',
           routes,
           date: s.date,
+          promisedDate: normalizePromisedDateYmd(e.promisedDate),
           amount: Number(e.amount) || 0,
           isPaid: false,
+          isEffectivelyPaid,
           ledgerId: e.ledgerId,
         });
       });
@@ -739,15 +840,13 @@ export const DueModule: React.FC<DueModuleProps> = ({
       );
     }
 
-    // Every due in natural numeric order
-    filtered.sort((a, b) => naturalCompareDueNumbers(a.rawDueNo, b.rawDueNo));
-
     return filtered;
   }, [
     db.customerLedgers,
     db.dailySheets,
     db.customers,
     customerRouteMap,
+    fifoPaidDueKeys,
     showPaidDues,
     selectedSrFilter,
     selectedRouteFilter,
@@ -755,6 +854,89 @@ export const DueModule: React.FC<DueModuleProps> = ({
     dueRangeMax,
     searchQuery,
     selectedPeriodFilter,
+  ]);
+
+  const flatDueList = useMemo(() => {
+    let filtered = baseFlatDueList;
+
+    if (promisedDateFilter !== 'all') {
+      filtered = filtered.filter((d) => {
+        if (d.isEffectivelyPaid) return false;
+        if (promisedDateFilter === 'today') return d.promisedDate === todayDateStr;
+        if (promisedDateFilter === 'this_week') {
+          return isPromisedDateInThisWeek(d.promisedDate, todayDateStr, weekStartDay, false);
+        }
+        if (promisedDateFilter === 'overdue') {
+          return Boolean(d.promisedDate && d.promisedDate < todayDateStr);
+        }
+        if (promisedDateFilter === 'no_date') {
+          return !d.promisedDate;
+        }
+        return true;
+      });
+    }
+
+    const sorted = [...filtered];
+    if (customerSortBy === 'promised_date') {
+      sorted.sort((a, b) => {
+        if (a.isEffectivelyPaid !== b.isEffectivelyPaid) {
+          return a.isEffectivelyPaid ? 1 : -1;
+        }
+        const comp = comparePromisedDatesAsc(a.promisedDate, b.promisedDate);
+        if (comp !== 0) return comp;
+        return naturalCompareDueNumbers(a.rawDueNo, b.rawDueNo);
+      });
+    } else {
+      sorted.sort((a, b) => naturalCompareDueNumbers(a.rawDueNo, b.rawDueNo));
+    }
+
+    return sorted;
+  }, [baseFlatDueList, promisedDateFilter, todayDateStr, weekStartDay, customerSortBy]);
+
+  const promisedFilterCounts = useMemo(() => {
+    if (activeCustomerViewMode === 'by_due') {
+      let today = 0;
+      let thisWeek = 0;
+      let overdue = 0;
+      let noDate = 0;
+      baseFlatDueList.forEach((d) => {
+        if (d.isEffectivelyPaid) return;
+        if (!d.promisedDate) {
+          noDate++;
+          return;
+        }
+        if (d.promisedDate === todayDateStr) today++;
+        if (isPromisedDateInThisWeek(d.promisedDate, todayDateStr, weekStartDay, false)) thisWeek++;
+        if (d.promisedDate < todayDateStr) overdue++;
+      });
+      return { today, thisWeek, overdue, noDate };
+    }
+
+    let today = 0;
+    let thisWeek = 0;
+    let overdue = 0;
+    let noDate = 0;
+    baseFilteredCustomers.forEach((c) => {
+      if ((c.currentDue || 0) <= 0) return;
+      const summary = customerPromisedSummaryMap.get(c.id);
+      if (!summary?.earliestDate) {
+        noDate++;
+        return;
+      }
+      if (summary.entries.some((e) => e.promisedDate === todayDateStr)) today++;
+      if (summary.entries.some((e) => isPromisedDateInThisWeek(e.promisedDate, todayDateStr, weekStartDay, false))) {
+        thisWeek++;
+      }
+      if (summary.entries.some((e) => e.promisedDate < todayDateStr)) overdue++;
+    });
+    return { today, thisWeek, overdue, noDate };
+  }, [
+    activeCustomerViewMode,
+    baseFlatDueList,
+    baseFilteredCustomers,
+    customerPromisedSummaryMap,
+    todayDateStr,
+    weekStartDay,
   ]);
 
   const totalFilteredDue = useMemo(() => {
@@ -1863,15 +2045,61 @@ export const DueModule: React.FC<DueModuleProps> = ({
                 <span className="text-[11px] text-slate-500 font-medium">সাজান:</span>
                 <select
                   value={customerSortBy}
-                  onChange={(e) => setCustomerSortBy(e.target.value as 'due_no' | 'amount_desc' | 'amount_asc' | 'name')}
+                  onChange={(e) =>
+                    setCustomerSortBy(
+                      e.target.value as 'due_no' | 'amount_desc' | 'amount_asc' | 'name' | 'promised_date'
+                    )
+                  }
                   className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 focus:border-rose-500 focus:outline-none"
                 >
                   <option value="due_no">বাকি নং অনুযায়ী (শেষ নম্বর - ক্রমানুসারে)</option>
+                  <option value="promised_date">পরিশোধের তারিখ অনুযায়ী</option>
                   <option value="amount_desc">সর্বোচ্চ বকেয়া আগে</option>
                   <option value="amount_asc">সর্বনিম্ন বকেয়া আগে</option>
                   <option value="name">কাস্টমারের নাম অনুযায়ী</option>
                 </select>
               </div>
+            </div>
+
+            {/* Quick filter buttons for পরিশোধের তারিখ */}
+            <div className="mt-2.5 pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-slate-500 font-semibold mr-1 flex items-center gap-1">
+                <Calendar className="h-3.5 w-3.5 text-amber-600" />
+                পরিশোধের তারিখ:
+              </span>
+              {[
+                { key: 'all' as const, label: 'সব' },
+                { key: 'today' as const, label: `আজ পরিশোধ (${toBengaliDigits(promisedFilterCounts.today)})` },
+                { key: 'this_week' as const, label: `এই সপ্তাহ (${toBengaliDigits(promisedFilterCounts.thisWeek)})` },
+                { key: 'overdue' as const, label: `মেয়াদ পেরিয়েছে (${toBengaliDigits(promisedFilterCounts.overdue)})` },
+                { key: 'no_date' as const, label: `তারিখ নেই (${toBengaliDigits(promisedFilterCounts.noDate)})` },
+              ].map((btn) => {
+                const isActive = promisedDateFilter === btn.key;
+                const isOverdueBtn = btn.key === 'overdue';
+                const isTodayBtn = btn.key === 'today';
+                return (
+                  <button
+                    key={btn.key}
+                    type="button"
+                    onClick={() => setPromisedDateFilter(btn.key)}
+                    className={`px-2.5 py-1 rounded-lg font-bold border transition-colors cursor-pointer ${
+                      isActive
+                        ? isOverdueBtn
+                          ? 'bg-rose-600 text-white border-rose-700 shadow-2xs'
+                          : isTodayBtn
+                          ? 'bg-amber-600 text-white border-amber-700 shadow-2xs'
+                          : 'bg-slate-800 text-white border-slate-900 shadow-2xs'
+                        : isOverdueBtn && promisedFilterCounts.overdue > 0
+                        ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                        : isTodayBtn && promisedFilterCounts.today > 0
+                        ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {btn.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1974,6 +2202,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
                       <th className="py-3 px-4">কাস্টমার / দোকান</th>
                       <th className="py-3 px-3">যোগাযোগ ও ঠিকানা</th>
                       <th className="py-3 px-3">এসআর</th>
+                      <th className="py-3 px-3">পরিশোধের তারিখ</th>
                       <th className="py-3 px-3 text-right">পূর্বের বকেয়া</th>
                       <th className="py-3 px-3 text-right">বর্তমান বকেয়া</th>
                       <th className="py-3 px-4 text-right">অ্যাকশন</th>
@@ -2089,6 +2318,48 @@ export const DueModule: React.FC<DueModuleProps> = ({
                             {cust.assignedSrName || '-'}
                           </td>
 
+                          {/* পরিশোধের তারিখ (Earliest across outstanding dues + (+N)) */}
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            {(() => {
+                              const pSummary = hasDue ? customerPromisedSummaryMap.get(cust.id) : undefined;
+                              const earliest = pSummary?.earliestDate;
+                              if (!hasDue || !earliest) {
+                                return <span className="text-slate-400 font-mono">-</span>;
+                              }
+                              const pStatus = getPromisedDateStatus(earliest, todayDateStr, !hasDue);
+                              return (
+                                <div className="flex items-center gap-1 flex-wrap" title={pSummary?.tooltipText || ''}>
+                                  <span
+                                    className={`font-mono text-xs ${
+                                      pStatus === 'overdue'
+                                        ? 'text-rose-700 font-bold'
+                                        : pStatus === 'today'
+                                        ? 'text-amber-800 font-bold'
+                                        : 'text-slate-700 font-semibold'
+                                    }`}
+                                  >
+                                    {formatPromisedDateBn(earliest)}
+                                  </span>
+                                  {pSummary && pSummary.additionalCount > 0 && (
+                                    <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1 py-0.2 rounded border border-slate-200">
+                                      (+{toBengaliDigits(pSummary.additionalCount)})
+                                    </span>
+                                  )}
+                                  {pStatus === 'overdue' && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200 text-[9.5px] font-bold">
+                                      মেয়াদ পেরিয়েছে
+                                    </span>
+                                  )}
+                                  {pStatus === 'today' && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9.5px] font-bold">
+                                      আজ
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </td>
+
                           {/* Opening Balance */}
                           <td className="py-3 px-3 text-right text-slate-500">
                             {currency} {cust.openingBalance.toLocaleString()}
@@ -2183,7 +2454,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
 
                     {filteredCustomers.length === 0 && (
                       <tr>
-                        <td colSpan={7} className="py-12 text-center text-slate-500 text-xs">
+                        <td colSpan={8} className="py-12 text-center text-slate-500 text-xs">
                           <div className="flex flex-col items-center justify-center gap-2 max-w-sm mx-auto">
                             <div className="h-10 w-10 rounded-full bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 mb-1">
                               <Wallet className="h-5 w-5" />
@@ -2223,6 +2494,7 @@ export const DueModule: React.FC<DueModuleProps> = ({
                       <th className="py-3 px-3">বাকি নং</th>
                       <th className="py-3 px-4">কাস্টমার ও দোকান</th>
                       <th className="py-3 px-3">বাকির তারিখ</th>
+                      <th className="py-3 px-3">পরিশোধের তারিখ</th>
                       <th className="py-3 px-3">রুট / ঠিকানা</th>
                       <th className="py-3 px-3 text-right">টাকা ({currency})</th>
                       <th className="py-3 px-3 text-center">অবস্থা</th>
@@ -2273,6 +2545,28 @@ export const DueModule: React.FC<DueModuleProps> = ({
                           </td>
                           <td className="py-3 px-3 font-mono text-slate-700 text-xs font-semibold whitespace-nowrap">
                             {item.date ? formatDate(item.date) : '-'}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <PromisedDatePicker
+                              variant="cell"
+                              value={item.promisedDate}
+                              todayDateStr={todayDateStr}
+                              isPaid={item.isEffectivelyPaid}
+                              onChange={(newYmd) => {
+                                updateDuePromisedDate(
+                                  {
+                                    ledgerId: item.ledgerId,
+                                    dueId: item.dueId || item.id,
+                                    dueRowId: item.dueRowId,
+                                    dueNo: item.rawDueNo,
+                                    customerId: item.customerId,
+                                    sheetId: item.sheetId,
+                                  },
+                                  newYmd,
+                                  'বাকি তালিকা থেকে পরিশোধের তারিখ পরিবর্তন'
+                                );
+                              }}
+                            />
                           </td>
                           <td className="py-3 px-3 text-slate-600 text-[11px] truncate max-w-[160px]">
                             {item.routes.length > 0 ? item.routes.join(', ') : '-'}

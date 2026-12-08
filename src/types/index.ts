@@ -137,6 +137,7 @@ export interface CustomerLedgerEntry {
   sheetId?: string;
   dueRowId?: string;
   dueId?: string;
+  promisedDate?: string; // Optional promised payment date (YYYY-MM-DD), informational reminder only
   createdAt: string;
 }
 
@@ -345,6 +346,7 @@ export interface DailyDueEntry {
   ledgerId?: string;
   isManualDueNo?: boolean;
   dueId?: string;
+  promisedDate?: string; // Optional promised payment date (YYYY-MM-DD), informational reminder only
 }
 
 export interface DailyAccountSheet {
@@ -407,10 +409,13 @@ export interface DOPayment {
 
 export interface DueNumberAuditEntry {
   id: string;
+  auditType?: 'due_number' | 'due_date' | 'promised_date';
   oldDueNo: string;
   newDueNo: string;
   oldDate?: string;
   newDate?: string;
+  oldPromisedDate?: string;
+  newPromisedDate?: string;
   customerId?: string;
   customerName?: string;
   sheetId?: string;
